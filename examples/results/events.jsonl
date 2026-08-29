@@ -1,0 +1,3 @@
+{"run_id":"synthetic-demo","request_id":"req-001","attempt_id":"req-001:1","sequence_no":0,"event_type":"attempt_started","client_monotonic_ns":0,"client_wall_time":"2026-08-29T00:00:00+00:00","payload":{},"synthetic":true}
+{"run_id":"synthetic-demo","request_id":"req-001","attempt_id":"req-001:1","sequence_no":1,"event_type":"text_delta","client_monotonic_ns":117200000,"client_wall_time":"2026-08-29T00:00:00.117200+00:00","payload":{"text":"Synthetic response"},"synthetic":true}
+{"run_id":"synthetic-demo","request_id":"req-001","attempt_id":"req-001:1","sequence_no":2,"event_type":"stream_closed","client_monotonic_ns":842400000,"client_wall_time":"2026-08-29T00:00:00.842400+00:00","payload":{},"synthetic":true}

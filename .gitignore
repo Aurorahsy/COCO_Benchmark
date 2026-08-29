@@ -26,9 +26,9 @@ dist/
 .env
 .env.*
 !.env.example
-results/
-datasets/raw/
-datasets/generated/
+/results/
+/datasets/raw/
+/datasets/generated/
 *.log
 
 # Editors and OS
