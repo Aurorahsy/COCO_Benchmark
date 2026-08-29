@@ -9,6 +9,7 @@ COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能
 - 渐进请求链、Poisson 到达和链内 think time。
 - 流式请求回放及 E2E、TTFT、ITL/inter-chunk latency。
 - 原始事件、请求级指标和运行元数据持久化。
+- vLLM、vLLM Ascend、MindIE 与 NPU Prometheus 指标规范化。
 
 > OpenAI SSE 的事件边界通常是 chunk，不保证对应单个 token。项目只在后端提供真实 token 事件时报告 token ITL，否则明确报告 inter-chunk latency。
 
@@ -65,6 +66,8 @@ coco-benchmark run \
   --workload datasets/generated/example/requests.jsonl \
   --endpoint http://127.0.0.1:8000 \
   --model your-served-model-id \
+  --engine vllm \
+  --metrics-endpoint http://127.0.0.1:8000/metrics \
   --output-dir results
 ```
 
@@ -77,14 +80,19 @@ coco-benchmark run \
 - `events.jsonl`：流式原始事件。
 - `requests.jsonl`：每请求成功状态、E2E、TTFT、输出间隔和 token usage。
 - `run.json`：本次 endpoint、model、协议能力和运行摘要。
+- `engine_metrics.jsonl`：请求队列、KV Cache、token counters 与可用的 NPU 指标。
 
 ## 文档
 
 - [完整使用指南](docs/USAGE.md)
 - [项目架构与设计边界](docs/ARCHITECTURE.md)
+- [Roadmap 与已知限制](docs/ROADMAP.md)
+- [脱敏示例结果](examples/results/README.md)
 
 ## 当前限制
 
 - 目前只支持 OpenAI-compatible Chat Completions SSE。
 - Replay 当前采用单进程 asyncio；多进程负载发生器尚未实现。
-- vLLM/SGLang 引擎内部指标适配尚未接入运行主流程。
+- MindIE 与不同 NPU exporter 的原生指标名可能随版本变化，未知指标会保留在服务端但不会被猜测映射。
+
+本项目采用 [MIT License](LICENSE)。

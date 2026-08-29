@@ -12,18 +12,19 @@ COCO Benchmark 用于评估真实、有状态、长上下文 LLM 在线推理负
 
 ## 核心数据流
 
-```text
-dataset config
-    ↓
-dataset builder ──→ requests.jsonl + tokenization.jsonl + manifest.json
-    ↓
-workload loader
-    ↓
-runtime target(endpoint + model)
-    ↓
-protocol adapter ──→ inference server
-    ↓
-response events ──→ request metrics + run metadata
+```mermaid
+flowchart LR
+    C[Dataset config] --> B[Dataset builder]
+    B --> D[Dataset bundle]
+    D --> W[Workload loader]
+    T[Runtime target] --> A[Request assembly]
+    W --> A
+    A --> P[Protocol adapter]
+    P --> S[Inference server]
+    S --> E[Response events]
+    E --> M[Request metrics]
+    S --> X[Prometheus metrics]
+    X --> N[Normalized engine and NPU metrics]
 ```
 
 这里有三个必须保持的隔离：
@@ -42,7 +43,7 @@ response events ──→ request metrics + run metadata
 - `replay`：运行时请求组装、到达调度、亲和策略和执行器。
 - `telemetry`：单调时钟和流事件记录。
 - `metrics`：从事件计算请求级延迟。
-- `engines`：未来接入 vLLM/SGLang 指标时使用的稳定边界。
+- `engines`：采集并规范化 vLLM、vLLM Ascend、MindIE 和 NPU Prometheus 指标。
 - `cli`：用户入口。
 
 没有实现的未来功能不再提前创建空包。只有当一个新能力形成实际代码和测试时，才新增对应模块。

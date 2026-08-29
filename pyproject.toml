@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coco-benchmark"
-version = "0.2.0"
+version = "0.3.0"
 description = "Workload-faithful benchmark for stateful LLM inference serving"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 analysis = ["pyarrow>=17,<22"]
 tokenizers = ["transformers>=4.48,<6", "sentencepiece>=0.2,<1"]
-dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.9,<1"]
+dev = ["pytest>=8,<9", "pytest-asyncio>=0.24,<1", "pytest-cov>=5,<8", "ruff>=0.9,<1"]
 
 [project.scripts]
 coco-benchmark = "coco_benchmark.cli.main:main"

@@ -11,6 +11,7 @@ import httpx
 
 from coco_benchmark import __version__
 from coco_benchmark.domain.common import to_primitive
+from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.workload.sources import JsonlWorkloadSource
@@ -43,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-in-flight", type=int, default=128)
     run.add_argument("--connect-timeout", type=float, default=5.0)
     run.add_argument("--read-timeout", type=float, default=180.0)
+    run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
+    run.add_argument("--metrics-endpoint", help="Prometheus endpoint, for example HOST/metrics")
+    run.add_argument("--metrics-interval", type=float, default=1.0)
     return parser
 
 
@@ -71,7 +75,27 @@ async def _run(args: argparse.Namespace) -> int:
         adapter = OpenAIChatAdapter(client, api_key=os.getenv(args.api_key_env))
         target = RuntimeTarget(endpoint=args.endpoint, model=args.model)
         runner = MvpRunner(adapter, target, output_directory, args.max_in_flight)
-        result = await runner.run(requests, run_id=run_id)
+        stop = asyncio.Event()
+        monitor = None
+        monitor_task = None
+        if args.metrics_endpoint:
+            if not args.engine:
+                raise ValueError("--engine is required with --metrics-endpoint")
+            engine_adapter = PrometheusEngineAdapter(client, args.engine, args.metrics_endpoint)
+            monitor = EngineMetricsMonitor(
+                engine_adapter,
+                output_directory / "engine_metrics.jsonl",
+                args.metrics_interval,
+            )
+            monitor_task = asyncio.create_task(monitor.run(run_id, stop))
+        try:
+            result = await runner.run(requests, run_id=run_id)
+        finally:
+            stop.set()
+            if monitor_task:
+                await monitor_task
+        if monitor and monitor.errors:
+            print(json.dumps({"metrics_warnings": monitor.errors}, ensure_ascii=False))
     print(json.dumps(to_primitive(result), ensure_ascii=False))
     return 0 if result.failed_requests == 0 else 1
 
