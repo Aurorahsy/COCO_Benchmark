@@ -1,0 +1,11 @@
+schema_version: "1.0"
+evaluation:
+  output_granularity_policy: "report_observed"
+  stall_threshold_ms: 500
+  slo:
+    ttft_ms: 2000
+    e2e_ms: 30000
+    request_itl_p99_ms: 200
+    stall_rate: 0.01
+  stratify_by: ["context_bucket", "incremental_token_bucket", "output_length_bucket", "chain_depth", "content_type"]
+  quality_gates: ["non_empty", "finish_reason_allowed", "structured_output_valid"]

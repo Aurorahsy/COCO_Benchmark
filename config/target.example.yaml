@@ -1,0 +1,13 @@
+schema_version: "1.0"
+target:
+  model_ref: "example-model"
+  protocol:
+    type: "openai_chat"
+    base_url: "http://127.0.0.1:8000"
+  engine:
+    type: "vllm"
+    metrics_url: "http://127.0.0.1:8000/metrics"
+    version_rule: "discover"
+  replicas:
+    - id: "replica-0"
+      endpoint: "http://127.0.0.1:8000"

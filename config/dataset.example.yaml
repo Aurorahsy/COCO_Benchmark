@@ -1,0 +1,43 @@
+schema_version: "1.0"
+dataset:
+  id: "example-progressive-agent-chains"
+  seed: 42
+  chains: 4
+  turns_per_chain: 4
+  max_output_tokens: 256
+  tokenization:
+    # Use simple only for offline development. Publishable runs require
+    # huggingface plus a pinned model revision.
+    backend: simple
+    # backend: huggingface
+    # model: Qwen/Qwen3-8B
+    # revision: replace-with-pinned-commit
+  length:
+    start_tokens: 1000
+    growth_factor: 2.0
+    max_tokens: 16000
+    jitter: 0.05
+    # target_tokens: [1000, 4000, 16000, 64000]
+  timing:
+    mode: poisson
+    chain_starts_per_second: 1.0
+    think_time_median_ms: 2500
+    think_time_sigma: 0.8
+  assets:
+    skill: |
+      Use available tools only when necessary. Inspect inputs, call the relevant
+      tool, validate structured results, and explain the final answer concisely.
+    context: |
+      The workspace contains source code, configuration, operational notes, and
+      prior decisions. Preserve existing behavior and validate every change.
+    tools:
+      - name: search_workspace
+        description: Search workspace files and return matching paths and excerpts.
+        parameters:
+          type: object
+          properties:
+            query: {type: string}
+            path: {type: string}
+            max_results: {type: integer, minimum: 1, maximum: 100}
+          required: [query]
+          additionalProperties: false

@@ -1,0 +1,18 @@
+schema_version: "1.0"
+replay:
+  mode: "open_loop_trace"
+  affinity:
+    policy: "sticky_hash"
+    seed: 42
+  warmup_seconds: 30
+  measurement_seconds: 300
+  timeouts:
+    connect_ms: 5000
+    first_token_ms: 30000
+    inter_event_stall_ms: 10000
+    overall_ms: 180000
+  retry:
+    max_attempts: 1
+  client_limits:
+    max_in_flight: 1024
+    max_dispatch_lag_ms: 100

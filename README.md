@@ -1,0 +1,90 @@
+# COCO Benchmark
+
+COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能评测工具。它生成带连续语义、渐进上下文、Skill 指令和 Tool Schema 的请求链，并按可复现的到达时序回放到 OpenAI-compatible Chat Completions 接口。
+
+当前 MVP 支持：
+
+- 模型无关的合成 workload。
+- 真实 tokenizer/chat template 计数，包括 tool schema。
+- 渐进请求链、Poisson 到达和链内 think time。
+- 流式请求回放及 E2E、TTFT、ITL/inter-chunk latency。
+- 原始事件、请求级指标和运行元数据持久化。
+
+> OpenAI SSE 的事件边界通常是 chunk，不保证对应单个 token。项目只在后端提供真实 token 事件时报告 token ITL，否则明确报告 inter-chunk latency。
+
+## 安装
+
+使用 Conda 创建独立环境并从源码安装：
+
+```bash
+conda create -n coco-benchmark python=3.11 -y
+conda activate coco-benchmark
+python -m pip install .
+```
+
+正式使用 Hugging Face tokenizer：
+
+```bash
+python -m pip install '.[tokenizers]'
+```
+
+开发环境：
+
+```bash
+python -m pip install -e '.[dev,analysis,tokenizers]'
+pytest
+ruff check src tests
+```
+
+## 快速开始
+
+生成数据集：
+
+```bash
+coco-benchmark build-dataset \
+  --config config/dataset.example.yaml \
+  --output-dir datasets/generated/example
+```
+
+校验：
+
+```bash
+coco-benchmark validate-workload datasets/generated/example/requests.jsonl
+```
+
+确认推理服务和模型 ID：
+
+```bash
+curl http://127.0.0.1:8000/v1/models
+```
+
+执行 benchmark：
+
+```bash
+coco-benchmark run \
+  --workload datasets/generated/example/requests.jsonl \
+  --endpoint http://127.0.0.1:8000 \
+  --model your-served-model-id \
+  --output-dir results
+```
+
+`--endpoint` 和 `--model` 是运行参数，不会写入或修改 workload。请将示例地址和模型 ID 替换为实际部署值。
+
+## 输出
+
+每次运行写入 `results/<run-id>/`：
+
+- `events.jsonl`：流式原始事件。
+- `requests.jsonl`：每请求成功状态、E2E、TTFT、输出间隔和 token usage。
+- `run.json`：本次 endpoint、model、协议能力和运行摘要。
+
+## 文档
+
+- [完整使用指南](docs/USAGE.md)
+- [项目架构与设计边界](docs/ARCHITECTURE.md)
+
+## 当前限制
+
+- 目前只支持 OpenAI-compatible Chat Completions SSE。
+- Replay 当前采用单进程 asyncio；多进程负载发生器尚未实现。
+- vLLM/SGLang 引擎内部指标适配尚未接入运行主流程。

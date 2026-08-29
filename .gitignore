@@ -1,0 +1,39 @@
+# Local/private material. Never publish from this repository.
+.private/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.Python
+
+# Environments and tooling
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Build outputs
+build/
+dist/
+*.whl
+
+# Runtime data and credentials
+.env
+.env.*
+!.env.example
+results/
+datasets/raw/
+datasets/generated/
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
