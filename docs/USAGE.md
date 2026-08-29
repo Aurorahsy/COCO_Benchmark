@@ -179,6 +179,7 @@ tokenization:
 - `requests.jsonl`：每请求 E2E、TTFT、输出间隔、token usage 和错误。
 - `run.json`：endpoint、model、协议能力和运行摘要。
 - `engine_metrics.jsonl`：可选的规范化 Prometheus 引擎与硬件指标。
+- `receipt.json`：可机器校验的 `BenchmarkRunReceipt`，用于判断实验输入、运行状态、SLA、稳定性、客户端健康和 artifact 完整性。
 
 `--engine` 支持 `vllm`、`vllm-ascend` 和 `mindie`。未指定
 `--metrics-endpoint` 时不会启动指标采集。采集失败会产生 warning，但不会把推理请求结果改写为失败。

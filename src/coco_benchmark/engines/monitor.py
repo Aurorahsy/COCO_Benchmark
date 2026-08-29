@@ -12,7 +12,9 @@ from .prometheus import PrometheusEngineAdapter
 
 
 class EngineMetricsMonitor:
-    def __init__(self, adapter: PrometheusEngineAdapter, path: Path, interval_seconds: float) -> None:
+    def __init__(
+        self, adapter: PrometheusEngineAdapter, path: Path, interval_seconds: float
+    ) -> None:
         if interval_seconds <= 0:
             raise ValueError("metrics interval must be positive")
         self._adapter = adapter

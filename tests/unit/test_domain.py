@@ -19,4 +19,9 @@ class DomainContractTests(unittest.TestCase):
     def test_json_schema_request_requires_schema(self) -> None:
         message = Message(Role.USER, (ContentPart(ContentKind.TEXT, "hello"),))
         with self.assertRaises(ValueError):
-            CanonicalRequest(model_ref="model", messages=(message,), sampling=SamplingIntent(max_output_tokens=32), response_format=ResponseFormat.JSON_SCHEMA)
+            CanonicalRequest(
+                model_ref="model",
+                messages=(message,),
+                sampling=SamplingIntent(max_output_tokens=32),
+                response_format=ResponseFormat.JSON_SCHEMA,
+            )

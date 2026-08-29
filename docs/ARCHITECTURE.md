@@ -69,3 +69,7 @@ Token 数由 tokenizer sidecar 表达，而不是写死在请求正文中。这�
 - 不为未实现功能创建空目录。
 - tokenizer、协议和引擎指标必须记录版本或指纹。
 - chunk latency 不得命名为 token ITL。
+
+## Python 与 C++ 边界
+
+协议、asyncio 调度、运行状态和 artifact 编排保留在 Python。C++ 仅作为可选的纯计算后端候选，用于经过 profiling 证明存在 CPU 瓶颈的大规模 percentile、直方图或事件聚合；它不得拥有网络连接、运行状态或文件格式语义。这样可以在不改变 Python 领域契约和 Linux 基础安装方式的前提下优化热点。

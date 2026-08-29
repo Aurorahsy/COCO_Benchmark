@@ -133,7 +133,9 @@ class OpenAIChatAdapter:
         context: AttemptContext,
     ) -> AsyncIterator[ResponseEvent]:
         recorder = EventRecorder(context.run_id, SystemClock())
-        yield recorder.record(context.request_id, context.attempt_id, ResponseEventType.ATTEMPT_STARTED)
+        yield recorder.record(
+            context.request_id, context.attempt_id, ResponseEventType.ATTEMPT_STARTED
+        )
         try:
             url = context.endpoint.rstrip("/") + request.path
             async with self._client.stream(
@@ -147,7 +149,10 @@ class OpenAIChatAdapter:
                     context.request_id,
                     context.attempt_id,
                     ResponseEventType.HEADERS_RECEIVED,
-                    {"status_code": response.status_code, "request_id": response.headers.get("x-request-id")},
+                    {
+                        "status_code": response.status_code,
+                        "request_id": response.headers.get("x-request-id"),
+                    },
                 )
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
@@ -206,7 +211,9 @@ class OpenAIChatAdapter:
                                 ResponseEventType.FINISH_RECEIVED,
                                 {"finish_reason": choice["finish_reason"]},
                             )
-            yield recorder.record(context.request_id, context.attempt_id, ResponseEventType.STREAM_CLOSED)
+            yield recorder.record(
+                context.request_id, context.attempt_id, ResponseEventType.STREAM_CLOSED
+            )
         except (httpx.HTTPError, ValueError) as error:
             category = ErrorCategory.TRANSPORT
             if isinstance(error, httpx.TimeoutException):
@@ -239,15 +246,27 @@ class OpenAIChatAdapter:
             if event.event_type is ResponseEventType.REASONING_DELTA
         )
         finish_event = next(
-            (event for event in reversed(events) if event.event_type is ResponseEventType.FINISH_RECEIVED),
+            (
+                event
+                for event in reversed(events)
+                if event.event_type is ResponseEventType.FINISH_RECEIVED
+            ),
             None,
         )
         usage_event = next(
-            (event for event in reversed(events) if event.event_type is ResponseEventType.USAGE_RECEIVED),
+            (
+                event
+                for event in reversed(events)
+                if event.event_type is ResponseEventType.USAGE_RECEIVED
+            ),
             None,
         )
         error_event = next(
-            (event for event in reversed(events) if event.event_type is ResponseEventType.ATTEMPT_ERROR),
+            (
+                event
+                for event in reversed(events)
+                if event.event_type is ResponseEventType.ATTEMPT_ERROR
+            ),
             None,
         )
         usage = None
@@ -255,7 +274,9 @@ class OpenAIChatAdapter:
             usage = Usage(
                 input_tokens=usage_event.payload.get("prompt_tokens"),
                 output_tokens=usage_event.payload.get("completion_tokens"),
-                cached_input_tokens=(usage_event.payload.get("prompt_tokens_details") or {}).get("cached_tokens"),
+                cached_input_tokens=(usage_event.payload.get("prompt_tokens_details") or {}).get(
+                    "cached_tokens"
+                ),
             )
         error_category = (
             ErrorCategory(str(error_event.payload["category"])) if error_event else None

@@ -81,6 +81,7 @@ coco-benchmark run \
 - `requests.jsonl`：每请求成功状态、E2E、TTFT、输出间隔和 token usage。
 - `run.json`：本次 endpoint、model、协议能力和运行摘要。
 - `engine_metrics.jsonl`：请求队列、KV Cache、token counters 与可用的 NPU 指标。
+- `receipt.json`：实验输入指纹、run ID、时间窗口、artifact 哈希、错误分类、SLA、稳定性与压测端自检结论。
 
 ## 文档
 

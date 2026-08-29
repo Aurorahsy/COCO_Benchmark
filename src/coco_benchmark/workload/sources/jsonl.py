@@ -76,9 +76,7 @@ def parse_request_spec(raw: Mapping[str, Any]) -> RequestSpec:
     expected_raw = raw.get("expected_output", {"kind": "text"})
     length_raw = expected_raw.get("length_bucket")
     length_bucket = (
-        TokenRange(int(length_raw["minimum"]), int(length_raw["maximum"]))
-        if length_raw
-        else None
+        TokenRange(int(length_raw["minimum"]), int(length_raw["maximum"])) if length_raw else None
     )
     request = CanonicalRequest(
         # Legacy per-record model values remain readable, but a run-level

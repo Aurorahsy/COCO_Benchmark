@@ -24,5 +24,7 @@ def to_primitive(value: Any) -> Any:
 
 
 def content_hash(value: Any) -> str:
-    payload = json.dumps(to_primitive(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    payload = json.dumps(
+        to_primitive(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
     return f"sha256:{sha256(payload).hexdigest()}"

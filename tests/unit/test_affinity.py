@@ -13,7 +13,11 @@ from coco_benchmark.replay.affinity import Replica, StickyHashPolicy
 
 
 def request(request_id: str, chain_id: str) -> RequestSpec:
-    payload = CanonicalRequest("model", (Message(Role.USER, (ContentPart(ContentKind.TEXT, "hello"),)),), SamplingIntent(16))
+    payload = CanonicalRequest(
+        "model",
+        (Message(Role.USER, (ContentPart(ContentKind.TEXT, "hello"),)),),
+        SamplingIntent(16),
+    )
     return RequestSpec(request_id, chain_id, 0, payload, ExpectedOutputShape(OutputKind.TEXT))
 
 

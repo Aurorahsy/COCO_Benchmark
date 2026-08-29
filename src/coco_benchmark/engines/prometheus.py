@@ -15,7 +15,11 @@ MAPPINGS: dict[str, tuple[str, str, MetricSource]] = {
     "vllm:prefix_cache_hits": ("prefix_cache.hits", "tokens", MetricSource.ENGINE_METRICS),
     "vllm:prefix_cache_queries": ("prefix_cache.queries", "tokens", MetricSource.ENGINE_METRICS),
     "vllm:prompt_tokens_total": ("tokens.prompt_total", "tokens", MetricSource.ENGINE_METRICS),
-    "vllm:generation_tokens_total": ("tokens.generation_total", "tokens", MetricSource.ENGINE_METRICS),
+    "vllm:generation_tokens_total": (
+        "tokens.generation_total",
+        "tokens",
+        MetricSource.ENGINE_METRICS,
+    ),
     "mindie_requests_running": ("requests.running", "requests", MetricSource.ENGINE_METRICS),
     "mindie_requests_waiting": ("requests.waiting", "requests", MetricSource.ENGINE_METRICS),
     "mindie_kv_cache_usage": ("kv_cache.usage_ratio", "ratio", MetricSource.ENGINE_METRICS),

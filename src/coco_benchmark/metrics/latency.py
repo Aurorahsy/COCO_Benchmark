@@ -29,10 +29,21 @@ def derive_attempt_latency(events: Iterable[ResponseEvent]) -> AttemptLatency:
     ordered = _sorted(events)
     if not ordered:
         return AttemptLatency(None, None, "unknown", ())
-    started = next((event for event in ordered if event.event_type is ResponseEventType.ATTEMPT_STARTED), ordered[0])
-    terminal_types = {ResponseEventType.STREAM_CLOSED, ResponseEventType.ATTEMPT_ERROR, ResponseEventType.ATTEMPT_CANCELLED}
-    terminal = next((event for event in reversed(ordered) if event.event_type in terminal_types), None)
-    token_events = [event for event in ordered if event.event_type is ResponseEventType.TOKEN_EMITTED]
+    started = next(
+        (event for event in ordered if event.event_type is ResponseEventType.ATTEMPT_STARTED),
+        ordered[0],
+    )
+    terminal_types = {
+        ResponseEventType.STREAM_CLOSED,
+        ResponseEventType.ATTEMPT_ERROR,
+        ResponseEventType.ATTEMPT_CANCELLED,
+    }
+    terminal = next(
+        (event for event in reversed(ordered) if event.event_type in terminal_types), None
+    )
+    token_events = [
+        event for event in ordered if event.event_type is ResponseEventType.TOKEN_EMITTED
+    ]
     if token_events:
         outputs, granularity = token_events, "token"
     else:
@@ -43,8 +54,18 @@ def derive_attempt_latency(events: Iterable[ResponseEvent]) -> AttemptLatency:
         }
         outputs = [event for event in ordered if event.event_type in visible_types]
         if not outputs:
-            outputs = [event for event in ordered if event.event_type is ResponseEventType.CHUNK_RECEIVED]
+            outputs = [
+                event for event in ordered if event.event_type is ResponseEventType.CHUNK_RECEIVED
+            ]
         granularity = "chunk" if outputs else "unknown"
-    ttft_ms = (outputs[0].client_monotonic_ns - started.client_monotonic_ns) / 1_000_000 if outputs else None
-    e2e_ms = (terminal.client_monotonic_ns - started.client_monotonic_ns) / 1_000_000 if terminal else None
+    ttft_ms = (
+        (outputs[0].client_monotonic_ns - started.client_monotonic_ns) / 1_000_000
+        if outputs
+        else None
+    )
+    e2e_ms = (
+        (terminal.client_monotonic_ns - started.client_monotonic_ns) / 1_000_000
+        if terminal
+        else None
+    )
     return AttemptLatency(e2e_ms, ttft_ms, granularity, inter_event_latencies_ms(outputs))

@@ -48,3 +48,7 @@ async def test_mvp_runner_writes_recomputable_outputs(tmp_path) -> None:
     run_record = json.loads((output / "run.json").read_text(encoding="utf-8"))
     assert run_record["run_id"] == "run-1"
     assert run_record["target"]["model"] == "runtime-model"
+    receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt["run_id"] == "run-1"
+    assert receipt["input_contract"]["request_count"] == 1
+    assert {artifact["kind"] for artifact in receipt["artifacts"]} == {"events", "requests", "run"}
