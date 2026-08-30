@@ -48,16 +48,33 @@ def test_run_summary_contains_tpot() -> None:
             "goodput_requests": 2,
             "goodput_ratio": 1.0,
         },
-        "stability": {"stable": True, "success_rate": 1.0, "e2e_cv": 0.1},
-        "client_self_check": {"healthy": True, "max_dispatch_lag_ms": 2.5},
+        "stability": {
+            "stable": False,
+            "success_rate": 1.0,
+            "e2e_cv": 0.1,
+            "sample_size": 2,
+            "reasons": ["sample_size_below_30"],
+        },
+        "client_self_check": {
+            "healthy": True,
+            "max_dispatch_lag_ms": 2.5,
+            "dispatch_lag_violations": 0,
+            "threshold_ms": 100,
+        },
         "error_counts": {},
     }
     rendered = render_run_summary(receipt, "/tmp/results")
     assert "Run Overview" in rendered
+    assert "Request Outcome" in rendered
     assert "Latency & SLA (ms)" in rendered
-    assert "Quality & Stability" in rendered
+    assert "Stability & Client Checks" in rendered
+    assert "Diagnostics" in rendered
     assert "Artifacts" in rendered
     assert "TPOT" in rendered
+    assert "Request ITL p99" in rendered
+    assert "sample_size_below_30" in rendered
+    assert "PASS" in rendered
+    assert "FAIL" in rendered
     assert "None" in rendered
     for section in rendered.split("\n\n"):
         assert len({len(line) for line in section.splitlines()}) == 1
