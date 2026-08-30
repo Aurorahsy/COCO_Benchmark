@@ -149,7 +149,9 @@ class MvpRunner:
         )
         stability = validate_stability(summaries)
         self_check = client_self_check(dispatch_lags)
-        error_counts = Counter(item.error_category or "success" for item in summaries)
+        error_counts = Counter(
+            item.error_category or "unknown" for item in summaries if not item.success
+        )
         status = RunStatus.COMPLETED
         if result.failed_requests or not stability["stable"] or not self_check["healthy"]:
             status = RunStatus.DEGRADED
