@@ -28,6 +28,7 @@ class RequestMetricSummary:
     success: bool
     e2e_ms: float | None
     ttft_ms: float | None
+    tpot_ms: float | None
     output_granularity: str
     inter_output_count: int
     inter_output_p50_ms: float | None
@@ -50,12 +51,24 @@ def summarize_request(
 ) -> RequestMetricSummary:
     latency = derive_attempt_latency(events)
     intervals = latency.inter_output_ms
+    output_tokens = response.usage.output_tokens if response.usage else None
+    tpot_ms = None
+    if (
+        response.error_category is None
+        and latency.e2e_ms is not None
+        and latency.ttft_ms is not None
+        and output_tokens is not None
+        and output_tokens > 1
+        and latency.e2e_ms >= latency.ttft_ms
+    ):
+        tpot_ms = (latency.e2e_ms - latency.ttft_ms) / (output_tokens - 1)
     return RequestMetricSummary(
         request_id=request_id,
         attempt_id=attempt_id,
         success=response.error_category is None,
         e2e_ms=latency.e2e_ms,
         ttft_ms=latency.ttft_ms,
+        tpot_ms=tpot_ms,
         output_granularity=latency.output_granularity,
         inter_output_count=len(intervals),
         inter_output_p50_ms=_percentile(intervals, 0.50),
@@ -63,7 +76,7 @@ def summarize_request(
         inter_output_p99_ms=_percentile(intervals, 0.99),
         max_inter_output_ms=max(intervals) if intervals else None,
         input_tokens=response.usage.input_tokens if response.usage else None,
-        output_tokens=response.usage.output_tokens if response.usage else None,
+        output_tokens=output_tokens,
         cached_input_tokens=response.usage.cached_input_tokens if response.usage else None,
         finish_reason=response.finish_reason,
         error_category=response.error_category.value if response.error_category else None,

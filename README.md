@@ -7,7 +7,7 @@ COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能
 - 模型无关的合成 workload。
 - 真实 tokenizer/chat template 计数，包括 tool schema。
 - 渐进请求链、Poisson 到达和链内 think time。
-- 流式请求回放及 E2E、TTFT、ITL/inter-chunk latency。
+- 流式请求回放及 E2E、TTFT、TPOT、ITL/inter-chunk latency。
 - 原始事件、请求级指标和运行元数据持久化。
 - vLLM、vLLM Ascend、MindIE 与 NPU Prometheus 指标规范化。
 
@@ -72,6 +72,8 @@ coco-benchmark run \
 ```
 
 `--endpoint` 和 `--model` 是运行参数，不会写入或修改 workload。请将示例地址和模型 ID 替换为实际部署值。
+
+默认输出为边界对齐的终端汇总表；自动化场景可以追加 `--output-format json`。TPOT 使用服务返回的 output token usage 计算，不使用 SSE chunk 数代替 token 数。
 
 ## 输出
 

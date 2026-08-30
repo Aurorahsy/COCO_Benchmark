@@ -17,6 +17,8 @@ from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.workload.sources import JsonlWorkloadSource
 from coco_benchmark.workload.synthetic import build_dataset, load_build_config
 
+from .table import render_run_summary
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -47,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
     run.add_argument("--metrics-endpoint", help="Prometheus endpoint, for example HOST/metrics")
     run.add_argument("--metrics-interval", type=float, default=1.0)
+    run.add_argument("--output-format", choices=("table", "json"), default="table")
     return parser
 
 
@@ -95,8 +98,13 @@ async def _run(args: argparse.Namespace) -> int:
             if monitor_task:
                 await monitor_task
         if monitor and monitor.errors:
-            print(json.dumps({"metrics_warnings": monitor.errors}, ensure_ascii=False))
-    print(json.dumps(to_primitive(result), ensure_ascii=False))
+            for warning in monitor.errors:
+                print(f"warning: metrics collection: {warning}")
+    if args.output_format == "json":
+        print(json.dumps(to_primitive(result), ensure_ascii=False))
+    else:
+        receipt = json.loads((output_directory / "receipt.json").read_text(encoding="utf-8"))
+        print(render_run_summary(receipt, result.output_directory))
     return 0 if result.failed_requests == 0 else 1
 
 

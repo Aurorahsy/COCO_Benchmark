@@ -80,6 +80,10 @@ coco-benchmark run \
   --output-dir results
 ```
 
+默认显示聚合表格，包括请求成功率、TTFT、TPOT、E2E、输出间隔、Goodput、稳定性和客户端健康状态。使用 `--output-format json` 可以保留单行机器可读输出。
+
+请求级 TPOT 定义为 `(E2E - TTFT) / (output_tokens - 1)`。只有服务返回可靠 usage 且 `output_tokens > 1` 时才计算；它不依赖 SSE chunk 数。
+
 如果服务需要 API Key：
 
 ```bash

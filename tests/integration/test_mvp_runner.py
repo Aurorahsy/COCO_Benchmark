@@ -45,6 +45,7 @@ async def test_mvp_runner_writes_recomputable_outputs(tmp_path) -> None:
     assert request_record["request_id"] == "r1"
     assert request_record["output_granularity"] == "chunk"
     assert request_record["input_tokens"] == 3
+    assert request_record["tpot_ms"] is None
     run_record = json.loads((output / "run.json").read_text(encoding="utf-8"))
     assert run_record["run_id"] == "run-1"
     assert run_record["target"]["model"] == "runtime-model"

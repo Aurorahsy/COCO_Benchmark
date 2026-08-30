@@ -20,6 +20,7 @@ class SlaThresholds:
     ttft_ms: float = 2000
     e2e_ms: float = 30000
     inter_output_p99_ms: float = 200
+    tpot_ms: float = 200
 
 
 def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict[str, object]:
@@ -27,6 +28,7 @@ def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict
     ttft = [x.ttft_ms for x in ok if x.ttft_ms is not None]
     e2e = [x.e2e_ms for x in ok if x.e2e_ms is not None]
     itl = [x.inter_output_p99_ms for x in ok if x.inter_output_p99_ms is not None]
+    tpot = [x.tpot_ms for x in ok if x.tpot_ms is not None]
     compliant = [
         x
         for x in ok
@@ -35,18 +37,23 @@ def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict
         and x.e2e_ms is not None
         and x.e2e_ms <= slo.e2e_ms
         and (x.inter_output_p99_ms is None or x.inter_output_p99_ms <= slo.inter_output_p99_ms)
+        and (x.tpot_ms is None or x.tpot_ms <= slo.tpot_ms)
     ]
     return {
         "thresholds": {
             "ttft_ms": slo.ttft_ms,
             "e2e_ms": slo.e2e_ms,
             "inter_output_p99_ms": slo.inter_output_p99_ms,
+            "tpot_ms": slo.tpot_ms,
         },
         "ttft_p50_ms": percentile(ttft, 0.5),
         "ttft_p99_ms": percentile(ttft, 0.99),
         "e2e_p50_ms": percentile(e2e, 0.5),
         "e2e_p99_ms": percentile(e2e, 0.99),
         "inter_output_p99_ms": percentile(itl, 0.99),
+        "tpot_p50_ms": percentile(tpot, 0.50),
+        "tpot_p95_ms": percentile(tpot, 0.95),
+        "tpot_p99_ms": percentile(tpot, 0.99),
         "goodput_requests": len(compliant),
         "goodput_ratio": len(compliant) / len(items) if items else 0.0,
     }
