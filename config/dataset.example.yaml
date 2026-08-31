@@ -8,8 +8,6 @@ dataset:
   chains: 4
   # Requests in each chain. Later requests retain the earlier conversation prefix.
   turns_per_chain: 4
-  # Maximum number of tokens the server may generate for every request.
-  max_output_tokens: 256
   tokenization:
     # Backend used to measure input tokens. "simple" is an approximate,
     # deterministic development counter; use "huggingface" for real runs.

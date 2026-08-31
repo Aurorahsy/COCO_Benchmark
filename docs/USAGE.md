@@ -29,19 +29,21 @@ coco-benchmark --help
 
 ## 2. 最短可用流程
 
-### 2.1 生成模型无关的数据集
+### 2.1 生成协议绑定、部署无关的数据集
 
 ```bash
 coco-benchmark build-dataset \
+  openai-chat \
+  --dataset-id example-v1 \
   --config config/dataset.example.yaml \
   --output-dir datasets/generated/example
 ```
 
 输出目录包含：
 
-- `requests.jsonl`：可直接回放的请求，每条记录包含消息历史、tool schema、请求链和到达时间。
+- `requests.jsonl`：协议 body 内容、tool schema、请求链和到达时间；不含模型与解码参数。
 - `tokenization.jsonl`：每请求的目标 token、实际 token、增量 token 和 tokenizer 指纹。
-- `manifest.json`：生成参数、随机种子、内容哈希和 tokenizer 可信度。
+- `manifest.json`：dataset ID、协议、请求 schema、生成参数、内容哈希和 tokenizer 可信度。
 
 生成数据默认写入被 Git 忽略的 `datasets/generated/`，不会误提交到公开仓库。
 
@@ -59,21 +61,21 @@ coco-benchmark validate-workload datasets/generated/example/requests.jsonl
 
 ### 2.3 检查推理服务
 
-当前支持 OpenAI-compatible Chat Completions 接口。先确认服务端口和模型 ID：
+当前支持 OpenAI-compatible Chat Completions 接口。可以先检查服务：
 
 ```bash
 curl http://127.0.0.1:8000/v1/models
 ```
 
-`--model` 必须使用服务返回的模型 ID。模型属于本次运行配置，不写入数据集。
+只返回一个模型时 benchmark 自动使用该 ID。返回多个模型时必须通过 `--model` 选择。
 
 ### 2.4 执行 benchmark
 
 ```bash
-coco-benchmark run \
-  --workload datasets/generated/example/requests.jsonl \
-  --endpoint http://127.0.0.1:8000 \
-  --model your-served-model-id \
+coco-benchmark run 127.0.0.1:8000 openai-chat \
+  --dataset datasets/generated/example \
+  --dataset-id example-v1 \
+  --request-config config/request.example.yaml \
   --engine vllm \
   --metrics-endpoint http://127.0.0.1:8000/metrics \
   --metrics-interval 1.0 \
@@ -93,6 +95,8 @@ export OPENAI_API_KEY='your-key'
 PowerShell 对应写法为 `$env:OPENAI_API_KEY = "your-key"`。不要把真实密钥写入 YAML、命令历史或 Git 仓库。
 
 也可以通过 `--api-key-env` 指定其他环境变量名。
+
+`request.yaml` 是可选的。未传入时使用默认生成参数；最终解析值和哈希会写入 receipt。
 
 ## 3. 数据集配置
 
@@ -141,7 +145,31 @@ timing:
 
 随机过程由 `dataset.seed` 固定。最终到达时间已物化到 `arrival_offset_ms`，相同数据可以重复回放。
 
-## 4. Tokenizer
+## 4. 请求参数配置
+
+`config/request.example.yaml` 是可选的运行级配置，不参与数据集生成：
+
+```yaml
+generation:
+  max_output_tokens: 512
+  temperature: 0.0
+  top_p: 1.0
+  ignore_eos: true
+  stop: []
+
+tools:
+  mode: preserve
+
+response:
+  stream: true
+  include_usage: true
+```
+
+`ignore_eos: true` 与 `max_output_tokens` 组合用于请求定长输出；它属于 vLLM 等引擎的
+OpenAI-compatible 扩展，严格接口可能拒绝该字段。请求配置中的未知字段会在发送压测请求前报错。
+当前 TTFT/ITL 计算依赖流式事件，因此 `response.stream` 必须保持为 `true`。
+
+## 5. Tokenizer
 
 ### 快速开发
 
@@ -188,7 +216,7 @@ tokenization:
 
 生成器通过模型的 `apply_chat_template` 统计完整 messages 和 tools。不同 tokenizer 会生成独立指纹；不同指纹的 token 指标不能直接混用。
 
-## 5. 结果文件
+## 6. 结果文件
 
 每次运行写入 `results/<run-id>/`：
 
@@ -207,7 +235,7 @@ OpenAI SSE 通常暴露的是 chunk，不是真实 token 边界。因此：
 - `output_granularity=chunk` 表示 inter-chunk latency，不能标成 token ITL。
 - 请求失败且没有输出时，TTFT 和输出间隔为空是正确结果。
 
-## 6. 常见问题
+## 7. 常见问题
 
 ### 所有请求都是 502
 
@@ -217,9 +245,9 @@ OpenAI SSE 通常暴露的是 chunk，不是真实 token 边界。因此：
 
 目标 endpoint 没有进程监听。benchmark 不负责启动 vLLM 或 SGLang。
 
-### 模型不存在
+### 模型不存在或返回多个模型
 
-使用 `/v1/models` 返回的 ID，不需要修改 `requests.jsonl`，只修改 `--model`。
+使用 `/v1/models` 返回的 ID，不需要修改数据集。多个模型时追加 `--model <id>`。
 
 ### 所有请求都是 400
 
@@ -232,15 +260,14 @@ benchmark 会保留服务端返回的错误正文，并将常见的上下文长�
 自动工具选择和对应 tool parser，可先用以下方式测量不触发工具调用的推理性能：
 
 ```bash
-coco-benchmark run \
-  --workload datasets/generated/requests.jsonl \
-  --endpoint http://127.0.0.1:8000 \
-  --model your-model-id \
-  --tool-choice none
+coco-benchmark run 127.0.0.1:8000 openai-chat \
+  --dataset datasets/generated/example \
+  --dataset-id example-v1 \
+  --request-config config/request.no-tools.yaml
 ```
 
-`--tool-choice workload` 是默认值；也可统一覆盖为 `auto` 或 `required`。如果需要评估真实
-function call 行为，应在 vLLM 启动参数中启用与模型匹配的自动工具选择和 tool parser。
+对应请求配置使用 `tools.mode: none`。如果需要评估真实 function call 行为，应在 vLLM
+启动参数中启用与模型匹配的自动工具选择和 tool parser，并使用 `tools.mode: auto`。
 
 ### 生成速度慢
 

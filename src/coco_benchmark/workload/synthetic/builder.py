@@ -88,8 +88,19 @@ def _think_time_ms(rng: random.Random, timing: Mapping[str, Any]) -> int:
 
 
 def build_dataset(config: Mapping[str, Any], output_directory: Path) -> DatasetBuildResult:
+    return build_protocol_dataset(config, output_directory, "openai-chat", None)
+
+
+def build_protocol_dataset(
+    config: Mapping[str, Any],
+    output_directory: Path,
+    protocol: str,
+    dataset_id: str | None,
+) -> DatasetBuildResult:
+    if protocol != "openai-chat":
+        raise ValueError(f"unsupported dataset protocol: {protocol}")
     dataset = config.get("dataset", config)
-    dataset_id = str(dataset.get("id", "synthetic-progressive"))
+    actual_dataset_id = dataset_id or str(dataset.get("id", "synthetic-progressive"))
     seed = int(dataset.get("seed", 42))
     chain_count = int(dataset.get("chains", 4))
     turns = int(dataset.get("turns_per_chain", 4))
@@ -150,13 +161,15 @@ def build_dataset(config: Mapping[str, Any], output_directory: Path) -> DatasetB
             records.append(
                 {
                     "request_id": request_id,
+                    "dataset_id": actual_dataset_id,
                     "chain_id": chain_id,
                     "parent_request_id": previous_id,
                     "arrival_offset_ms": arrival,
                     "think_time_ms": think_time,
-                    "messages": json.loads(json.dumps(messages)),
-                    "tools": tools,
-                    "sampling": {"max_output_tokens": int(dataset.get("max_output_tokens", 256))},
+                    "body": {
+                        "messages": json.loads(json.dumps(messages)),
+                        "tools": tools,
+                    },
                     "expected_output": {"kind": "text", "allowed_finish_reasons": ["stop"]},
                     "workload_tags": {
                         "content_type": "natural_language+skill+tool_schema",
@@ -183,7 +196,9 @@ def build_dataset(config: Mapping[str, Any], output_directory: Path) -> DatasetB
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     manifest = {
         "schema_version": "1.0",
-        "dataset_id": dataset_id,
+        "dataset_id": actual_dataset_id,
+        "protocol": protocol,
+        "request_schema": f"{protocol}.body.v1",
         "created_at": datetime.now(UTC).isoformat(),
         "generator": "coco-benchmark.synthetic:v1",
         "seed": seed,
@@ -203,7 +218,7 @@ def build_dataset(config: Mapping[str, Any], output_directory: Path) -> DatasetB
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return DatasetBuildResult(
-        dataset_id=dataset_id,
+        dataset_id=actual_dataset_id,
         requests=len(records),
         chains=chain_count,
         output_directory=str(output_directory.resolve()),

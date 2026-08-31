@@ -1,12 +1,12 @@
 import json
 
 from coco_benchmark.workload.sources import JsonlWorkloadSource
-from coco_benchmark.workload.synthetic import build_dataset
+from coco_benchmark.workload.synthetic import build_protocol_dataset
 
 
 def test_builder_creates_progressive_replayable_bundle(tmp_path) -> None:
     output = tmp_path / "dataset"
-    result = build_dataset(
+    result = build_protocol_dataset(
         {
             "dataset": {
                 "id": "test",
@@ -23,6 +23,8 @@ def test_builder_creates_progressive_replayable_bundle(tmp_path) -> None:
             }
         },
         output,
+        "openai-chat",
+        "test-dataset",
     )
 
     assert result.requests == 6
@@ -40,5 +42,14 @@ def test_builder_creates_progressive_replayable_bundle(tmp_path) -> None:
     ]
     assert all(row["input_tokens"] >= row["target_tokens"] for row in token_rows)
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    raw_request = json.loads(
+        (output / "requests.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert raw_request["dataset_id"] == "test-dataset"
+    assert set(raw_request["body"]) == {"messages", "tools"}
+    assert "sampling" not in raw_request
+    assert manifest["dataset_id"] == "test-dataset"
+    assert manifest["protocol"] == "openai-chat"
+    assert manifest["request_schema"] == "openai-chat.body.v1"
     assert manifest["tokenization"]["includes_tools"] is True
     assert manifest["tokenization"]["production_grade"] is False

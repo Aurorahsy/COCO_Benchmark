@@ -37,7 +37,7 @@ async def test_openai_chat_compiles_and_parses_sse() -> None:
         request = CanonicalRequest(
             "model",
             (Message(Role.USER, (ContentPart(ContentKind.TEXT, "hello"),)),),
-            SamplingIntent(16, temperature=0.0),
+            SamplingIntent(16, temperature=0.0, ignore_eos=True),
         )
         compiled = adapter.compile(request, capabilities)
         events = [
@@ -50,6 +50,7 @@ async def test_openai_chat_compiles_and_parses_sse() -> None:
         response = adapter.finalize(events)
 
     assert observed_body["stream"] is True
+    assert observed_body["ignore_eos"] is True
     assert observed_body["messages"][0]["content"] == "hello"
     assert response.text == "Hello"
     assert response.finish_reason == "stop"
@@ -110,3 +111,15 @@ async def test_openai_chat_preserves_context_overflow_detail() -> None:
     response = adapter.finalize(events)
     assert response.error_category.value == "context_overflow"
     assert "maximum context length is 40960 tokens" in response.error_message
+
+
+@pytest.mark.asyncio
+async def test_openai_chat_discovers_served_models() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "model-a"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        models = await OpenAIChatAdapter(client).discover_models("http://test")
+
+    assert models == ("model-a",)

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
-from coco_benchmark.domain.request import CanonicalRequest, ToolChoice
+from coco_benchmark.domain.request import CanonicalRequest, RequestProfile
 
 
 @dataclass(frozen=True, slots=True)
@@ -11,7 +11,7 @@ class RuntimeTarget:
 
     endpoint: str
     model: str
-    tool_choice: ToolChoice | str | None = None
+    request_profile: RequestProfile = field(default_factory=RequestProfile)
 
     def __post_init__(self) -> None:
         if not self.endpoint.strip():
@@ -23,7 +23,13 @@ class RuntimeTarget:
 def assemble_request(template: CanonicalRequest, target: RuntimeTarget) -> CanonicalRequest:
     """Materialize a wire-ready request without mutating its workload template."""
 
-    values = {"model_ref": target.model}
-    if target.tool_choice is not None:
-        values["tool_choice"] = target.tool_choice
+    values = {
+        "model_ref": target.model,
+        "sampling": target.request_profile.sampling,
+        "stream": target.request_profile.stream,
+        "include_usage": target.request_profile.include_usage,
+        "stop": target.request_profile.stop,
+    }
+    if target.request_profile.tool_choice is not None:
+        values["tool_choice"] = target.request_profile.tool_choice
     return replace(template, **values)

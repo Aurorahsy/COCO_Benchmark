@@ -17,6 +17,7 @@ flowchart LR
     C[Dataset config] --> B[Dataset builder]
     B --> D[Dataset bundle]
     D --> W[Workload loader]
+    R[Optional request config] --> A[Request assembly]
     T[Runtime target] --> A[Request assembly]
     W --> A
     A --> P[Protocol adapter]
@@ -29,7 +30,7 @@ flowchart LR
 
 这里有三个必须保持的隔离：
 
-1. 数据集不绑定模型或 endpoint。
+1. 数据集绑定请求协议/schema，但不绑定模型、endpoint 或解码参数。
 2. 协议解析不依赖 vLLM、SGLang 的内部指标格式。
 3. 原始事件先保存，TTFT、ITL、E2E 等指标由事件派生。
 
@@ -57,7 +58,9 @@ flowchart LR
 - 渐进增长的上下文。
 - 可复现的父子关系和到达时间。
 
-Token 数由 tokenizer sidecar 表达，而不是写死在请求正文中。这样同一份模型无关请求可以针对多个 chat template 重新计数。
+Token 数由 tokenizer sidecar 表达，而不是写死在请求正文中。数据集 manifest 固定 dataset ID、协议和请求 schema；模型、服务地址与 generation 参数在运行时注入。
+
+运行输入分为三个来源：dataset bundle 提供内容与调度，可选 `request.yaml` 提供 sampling、定长输出和工具策略，CLI 提供服务地址与协议。最终解析后的 request profile 及其哈希写入 receipt。
 
 ## 并发边界
 

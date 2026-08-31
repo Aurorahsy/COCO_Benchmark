@@ -1,0 +1,21 @@
+schema_version: "1.0"
+
+# Optional run-level generation settings. These values are applied when the
+# protocol adapter compiles every dataset body into an HTTP request.
+generation:
+  # Maximum generated tokens. With ignore_eos=true this requests fixed-length
+  # generation from engines that support the extension.
+  max_output_tokens: 256
+  temperature: 0.0
+  top_p: 1.0
+  ignore_eos: false
+  stop: []
+
+tools:
+  # preserve uses the dataset body's tool intent. Other values override every
+  # request without modifying the dataset: none, auto, or required.
+  mode: preserve
+
+response:
+  stream: true
+  include_usage: true

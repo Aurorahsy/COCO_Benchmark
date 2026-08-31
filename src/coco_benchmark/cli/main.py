@@ -12,12 +12,14 @@ from uuid import uuid4
 import httpx
 
 from coco_benchmark import __version__
-from coco_benchmark.domain.common import to_primitive
+from coco_benchmark.config import load_request_profile
+from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
+from coco_benchmark.workload import load_dataset_bundle
 from coco_benchmark.workload.sources import JsonlWorkloadSource
-from coco_benchmark.workload.synthetic import build_dataset, load_build_config
+from coco_benchmark.workload.synthetic import build_protocol_dataset, load_build_config
 
 from .table import render_run_summary
 
@@ -51,16 +53,20 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     validate = subparsers.add_parser("validate-workload", help="validate a JSONL workload")
     validate.add_argument("workload", type=Path)
-    build = subparsers.add_parser("build-dataset", help="build a synthetic dataset bundle")
+    build = subparsers.add_parser("build-dataset", help="build a protocol-bound dataset bundle")
+    build.add_argument("protocol", choices=("openai-chat",))
+    build.add_argument("--dataset-id", required=True)
     build.add_argument("--config", type=Path, required=True)
     build.add_argument("--output-dir", type=Path, required=True)
     run = subparsers.add_parser("run", help="execute the MVP OpenAI Chat benchmark")
-    run.add_argument("--workload", type=Path, required=True)
-    run.add_argument("--endpoint", required=True)
+    run.add_argument("server", help="inference server host:port or http(s) URL")
+    run.add_argument("protocol", choices=("openai-chat",))
+    run.add_argument("--dataset", type=Path)
+    run.add_argument("--dataset-id")
+    run.add_argument("--request-config", type=Path)
     run.add_argument(
         "--model",
-        required=True,
-        help="model identifier for this run; workload records remain model-independent",
+        help="served model ID; omitted when /v1/models returns exactly one model",
     )
     run.add_argument("--output-dir", type=Path, default=Path("results"))
     run.add_argument("--run-id", default=None)
@@ -68,12 +74,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-in-flight", type=int, default=128)
     run.add_argument("--connect-timeout", type=float, default=5.0)
     run.add_argument("--read-timeout", type=float, default=180.0)
-    run.add_argument(
-        "--tool-choice",
-        choices=("workload", "none", "auto", "required"),
-        default="workload",
-        help="override tool choice for every request; 'workload' preserves each record",
-    )
     run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
     run.add_argument("--metrics-endpoint", help="Prometheus endpoint, for example HOST/metrics")
     run.add_argument("--metrics-interval", type=float, default=1.0)
@@ -89,7 +89,16 @@ def _validate(path: Path) -> int:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    requests = JsonlWorkloadSource(args.workload).load()
+    if args.dataset is None or not args.dataset_id:
+        raise ValueError(
+            "--dataset and --dataset-id are required\n"
+            f"Generate one first: coco-benchmark build-dataset {args.protocol} "
+            "--dataset-id <id> --config <dataset.yaml> --output-dir <directory>"
+        )
+    endpoint = _normalize_endpoint(args.server)
+    bundle = load_dataset_bundle(args.dataset, args.dataset_id, args.protocol)
+    requests = bundle.load_requests()
+    request_profile = load_request_profile(args.request_config)
     run_id = args.run_id or str(uuid4())
     output_directory = args.output_dir / run_id
     timeout = httpx.Timeout(
@@ -104,17 +113,27 @@ async def _run(args: argparse.Namespace) -> int:
     )
     async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
         adapter = OpenAIChatAdapter(client, api_key=os.getenv(args.api_key_env))
-        target = RuntimeTarget(
-            endpoint=args.endpoint,
-            model=args.model,
-            tool_choice=None if args.tool_choice == "workload" else args.tool_choice,
-        )
+        model = args.model
+        if model is None:
+            models = await adapter.discover_models(endpoint)
+            if len(models) != 1:
+                choices = ", ".join(models)
+                raise ValueError(f"multiple models are served ({choices}); select one with --model")
+            model = models[0]
+        target = RuntimeTarget(endpoint, model, request_profile)
         runner = MvpRunner(
             adapter,
             target,
             output_directory,
             args.max_in_flight,
             progress_callback=_ProgressPrinter(),
+            run_metadata={
+                "dataset_id": bundle.dataset_id,
+                "dataset_protocol": bundle.protocol,
+                "request_schema": bundle.request_schema,
+                "request_profile": to_primitive(request_profile),
+                "request_profile_hash": content_hash(request_profile),
+            },
         )
         stop = asyncio.Event()
         monitor = None
@@ -156,15 +175,31 @@ def main() -> int:
         if args.command == "validate-workload":
             return _validate(args.workload)
         if args.command == "build-dataset":
-            result = build_dataset(load_build_config(args.config), args.output_dir)
+            result = build_protocol_dataset(
+                load_build_config(args.config),
+                args.output_dir,
+                args.protocol,
+                args.dataset_id,
+            )
             print(json.dumps(to_primitive(result), ensure_ascii=False))
             return 0
         if args.command == "run":
             return asyncio.run(_run(args))
         parser.error(f"unknown command: {args.command}")
-    except (OSError, ValueError) as error:
+    except (OSError, TypeError, ValueError, httpx.HTTPError) as error:
         parser.exit(2, f"error: {error}\n")
     return 2
+
+
+def _normalize_endpoint(server: str) -> str:
+    value = server.strip().rstrip("/")
+    if not value:
+        raise ValueError("server is required")
+    if "://" not in value:
+        value = "http://" + value
+    if not value.startswith(("http://", "https://")):
+        raise ValueError("server must use http or https")
+    return value
 
 
 if __name__ == "__main__":

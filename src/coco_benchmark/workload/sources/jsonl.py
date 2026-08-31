@@ -47,31 +47,37 @@ def _content_parts(value: Any) -> tuple[ContentPart, ...]:
 
 
 def parse_request_spec(raw: Mapping[str, Any]) -> RequestSpec:
+    body = raw.get("body", raw)
+    if not isinstance(body, Mapping):
+        raise TypeError("body must be an object")
     messages = tuple(
         Message(
             role=Role(str(message["role"])),
             content=_content_parts(message["content"]),
             name=message.get("name"),
         )
-        for message in raw["messages"]
+        for message in body["messages"]
     )
-    sampling_raw = raw.get("sampling", {})
-    sampling = SamplingIntent(
-        max_output_tokens=int(sampling_raw.get("max_output_tokens", 256)),
-        temperature=sampling_raw.get("temperature"),
-        top_p=sampling_raw.get("top_p"),
-        seed=sampling_raw.get("seed"),
-        presence_penalty=sampling_raw.get("presence_penalty"),
-        frequency_penalty=sampling_raw.get("frequency_penalty"),
-        logprobs=sampling_raw.get("logprobs"),
-    )
+    sampling_raw = raw.get("sampling")
+    sampling = None
+    if isinstance(sampling_raw, Mapping):
+        sampling = SamplingIntent(
+            max_output_tokens=int(sampling_raw.get("max_output_tokens", 256)),
+            temperature=sampling_raw.get("temperature"),
+            top_p=sampling_raw.get("top_p"),
+            seed=sampling_raw.get("seed"),
+            presence_penalty=sampling_raw.get("presence_penalty"),
+            frequency_penalty=sampling_raw.get("frequency_penalty"),
+            logprobs=sampling_raw.get("logprobs"),
+            ignore_eos=bool(sampling_raw.get("ignore_eos", False)),
+        )
     tools = tuple(
         ToolDefinition(
             name=str(tool["name"]),
             description=str(tool.get("description", "")),
             parameters=tool.get("parameters", {}),
         )
-        for tool in raw.get("tools", [])
+        for tool in body.get("tools", [])
     )
     expected_raw = raw.get("expected_output", {"kind": "text"})
     length_raw = expected_raw.get("length_bucket")
@@ -81,15 +87,15 @@ def parse_request_spec(raw: Mapping[str, Any]) -> RequestSpec:
     request = CanonicalRequest(
         # Legacy per-record model values remain readable, but a run-level
         # target always replaces them before protocol compilation.
-        model_ref=str(raw["model"]) if raw.get("model") else None,
+        model_ref=str(body["model"]) if body.get("model") else None,
         messages=messages,
         sampling=sampling,
         tools=tools,
-        tool_choice=raw.get("tool_choice", ToolChoice.AUTO),
-        response_format=ResponseFormat(raw.get("response_format", "text")),
-        response_schema=raw.get("response_schema"),
-        stop=tuple(raw.get("stop", [])),
-        stream=True,
+        tool_choice=body.get("tool_choice", ToolChoice.AUTO),
+        response_format=ResponseFormat(body.get("response_format", "text")),
+        response_schema=body.get("response_schema"),
+        stop=tuple(body.get("stop", [])),
+        stream=bool(body.get("stream", True)),
         session_hint=raw.get("session_hint"),
         metadata=raw.get("metadata", {}),
     )

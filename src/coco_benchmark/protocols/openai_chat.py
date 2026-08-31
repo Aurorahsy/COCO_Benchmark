@@ -78,6 +78,25 @@ class OpenAIChatAdapter:
         self._client = client
         self._api_key = api_key
 
+    async def discover_models(self, endpoint: str) -> tuple[str, ...]:
+        headers = {"accept": "application/json"}
+        if self._api_key:
+            headers["authorization"] = f"Bearer {self._api_key}"
+        response = await self._client.get(endpoint.rstrip("/") + "/v1/models", headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            raise TypeError("/v1/models response must contain a data list")
+        models = tuple(
+            str(item["id"])
+            for item in data
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        )
+        if not models:
+            raise ValueError("/v1/models returned no model IDs")
+        return models
+
     async def discover(self, endpoint: str) -> CapabilityDescriptor:
         return CapabilityDescriptor(
             protocol_name="openai_chat",
@@ -99,6 +118,8 @@ class OpenAIChatAdapter:
     ) -> CompiledRequest:
         if not capabilities.streaming:
             raise ValueError("target does not support streaming")
+        if request.sampling is None:
+            raise ValueError("run-level request profile was not applied")
         messages: list[dict[str, Any]] = []
         for message in request.messages:
             compiled: dict[str, Any] = {
@@ -111,10 +132,13 @@ class OpenAIChatAdapter:
         body: dict[str, Any] = {
             "model": request.model_ref,
             "messages": messages,
-            "stream": True,
-            "stream_options": {"include_usage": True},
+            "stream": request.stream,
             "max_tokens": request.sampling.max_output_tokens,
         }
+        if request.stream and request.include_usage:
+            body["stream_options"] = {"include_usage": True}
+        if request.sampling.ignore_eos:
+            body["ignore_eos"] = True
         optional_sampling = {
             "temperature": request.sampling.temperature,
             "top_p": request.sampling.top_p,

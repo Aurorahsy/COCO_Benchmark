@@ -66,6 +66,7 @@ class SamplingIntent:
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
     logprobs: bool | None = None
+    ignore_eos: bool = False
 
     def __post_init__(self) -> None:
         if self.max_output_tokens <= 0:
@@ -80,13 +81,14 @@ class SamplingIntent:
 class CanonicalRequest:
     model_ref: str | None
     messages: tuple[Message, ...]
-    sampling: SamplingIntent
+    sampling: SamplingIntent | None = None
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: ToolChoice | str = ToolChoice.AUTO
     response_format: ResponseFormat = ResponseFormat.TEXT
     response_schema: Mapping[str, Any] | None = None
     stop: tuple[str, ...] = ()
     stream: bool = True
+    include_usage: bool = True
     session_hint: str | None = None
     metadata: Metadata = field(default_factory=dict)
 
@@ -95,3 +97,14 @@ class CanonicalRequest:
             raise ValueError("at least one message is required")
         if self.response_format is ResponseFormat.JSON_SCHEMA and self.response_schema is None:
             raise ValueError("response_schema is required for json_schema responses")
+
+
+@dataclass(frozen=True, slots=True)
+class RequestProfile:
+    """Run-level generation settings applied to every dataset request."""
+
+    sampling: SamplingIntent = field(default_factory=lambda: SamplingIntent(256))
+    tool_choice: ToolChoice | str | None = None
+    stream: bool = True
+    include_usage: bool = True
+    stop: tuple[str, ...] = ()

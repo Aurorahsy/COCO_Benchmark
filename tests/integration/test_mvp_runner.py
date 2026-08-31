@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 
+from coco_benchmark.domain.request import RequestProfile
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.workload.sources import JsonlWorkloadSource
@@ -36,7 +37,11 @@ async def test_mvp_runner_writes_recomputable_outputs(tmp_path) -> None:
     output = tmp_path / "run"
     progress = []
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        target = RuntimeTarget("http://test", "runtime-model", tool_choice="none")
+        target = RuntimeTarget(
+            "http://test",
+            "runtime-model",
+            RequestProfile(tool_choice="none"),
+        )
         runner = MvpRunner(
             OpenAIChatAdapter(client),
             target,

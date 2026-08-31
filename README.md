@@ -1,15 +1,16 @@
 # COCO Benchmark
 
-COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能评测工具。它生成带连续语义、渐进上下文、Skill 指令和 Tool Schema 的请求链，并按可复现的到达时序回放到 OpenAI-compatible Chat Completions 接口。
+COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能评测工具。它生成带连续语义、渐进上下文、Skill 指令和 Tool Schema 的协议绑定请求链，并按可复现的到达时序回放到推理接口。
 
 当前 MVP 支持：
 
-- 模型无关的合成 workload。
+- 不包含部署地址、模型名和解码参数的数据集 bundle。
 - 真实 tokenizer/chat template 计数，包括 tool schema。
 - 渐进请求链、Poisson 到达和链内 think time。
 - 流式请求回放及 E2E、TTFT、TPOT、ITL/inter-chunk latency。
 - 原始事件、请求级指标和运行元数据持久化。
 - vLLM、vLLM Ascend、MindIE 与 NPU Prometheus 指标规范化。
+- 可选运行级 `request.yaml`，支持 sampling、工具策略与 `ignore_eos` 定长输出。
 
 > OpenAI SSE 的事件边界通常是 chunk，不保证对应单个 token。项目只在后端提供真实 token 事件时报告 token ITL，否则明确报告 inter-chunk latency。
 
@@ -43,6 +44,8 @@ ruff check src tests
 
 ```bash
 coco-benchmark build-dataset \
+  openai-chat \
+  --dataset-id example-v1 \
   --config config/dataset.example.yaml \
   --output-dir datasets/generated/example
 ```
@@ -62,16 +65,16 @@ curl http://127.0.0.1:8000/v1/models
 执行 benchmark：
 
 ```bash
-coco-benchmark run \
-  --workload datasets/generated/example/requests.jsonl \
-  --endpoint http://127.0.0.1:8000 \
-  --model your-served-model-id \
+coco-benchmark run 127.0.0.1:8000 openai-chat \
+  --dataset datasets/generated/example \
+  --dataset-id example-v1 \
+  --request-config config/request.example.yaml \
   --engine vllm \
   --metrics-endpoint http://127.0.0.1:8000/metrics \
   --output-dir results
 ```
 
-`--endpoint` 和 `--model` 是运行参数，不会写入或修改 workload。请将示例地址和模型 ID 替换为实际部署值。
+服务只有一个模型时会通过 `/v1/models` 自动发现。服务同时暴露多个模型时，使用可选的 `--model <id>` 明确选择。服务地址、模型和 `request.yaml` 解码参数不会写入或修改数据集。
 
 默认输出为边界对齐的终端汇总表；自动化场景可以追加 `--output-format json`。TPOT 使用服务返回的 output token usage 计算，不使用 SSE chunk 数代替 token 数。
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +53,7 @@ class MvpRunner:
         output_directory: Path,
         max_in_flight: int = 128,
         progress_callback: Callable[[int, int, int, int], None] | None = None,
+        run_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         if max_in_flight <= 0:
             raise ValueError("max_in_flight must be positive")
@@ -61,6 +62,7 @@ class MvpRunner:
         self._output_directory = output_directory
         self._max_in_flight = max_in_flight
         self._progress_callback = progress_callback
+        self._run_metadata = dict(run_metadata or {})
 
     async def run(
         self,
@@ -217,6 +219,7 @@ class MvpRunner:
             metadata={
                 "status_history": lifecycle.history,
                 "error_samples": error_samples,
+                **self._run_metadata,
             },
         )
         (self._output_directory / "receipt.json").write_text(
