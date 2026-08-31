@@ -173,6 +173,19 @@ tokenization:
   revision: pinned-model-commit
 ```
 
+使用本地 tokenizer 或模型权重目录：
+
+```yaml
+tokenization:
+  backend: huggingface
+  model_path: ../models/Qwen3-8B
+  local_files_only: true
+  trust_remote_code: false
+```
+
+`model_path` 的相对路径以 YAML 文件所在目录为基准，而不是执行命令时的工作目录；
+也支持 Linux 或 Windows 绝对路径。`model` 与 `model_path` 只能配置一个。本地绝对路径不会写入 tokenizer fingerprint。
+
 生成器通过模型的 `apply_chat_template` 统计完整 messages 和 tools。不同 tokenizer 会生成独立指纹；不同指纹的 token 指标不能直接混用。
 
 ## 5. 结果文件
@@ -207,6 +220,27 @@ OpenAI SSE 通常暴露的是 chunk，不是真实 token 边界。因此：
 ### 模型不存在
 
 使用 `/v1/models` 返回的 ID，不需要修改 `requests.jsonl`，只修改 `--model`。
+
+### 所有请求都是 400
+
+查看最终 `Diagnostics` 中的 `Error sample`，以及 `requests.jsonl` 的 `error_message`。
+benchmark 会保留服务端返回的错误正文，并将常见的上下文长度超限归类为
+`context_overflow`。如果数据集长度超过 `/v1/models` 返回的 `max_model_len`，应降低数据集
+`length.max_tokens`，或者使用支持对应上下文长度的推理配置。
+
+合成 workload 默认包含工具 schema，并保留记录中的 `tool_choice=auto`。如果 vLLM 没有启用
+自动工具选择和对应 tool parser，可先用以下方式测量不触发工具调用的推理性能：
+
+```bash
+coco-benchmark run \
+  --workload datasets/generated/requests.jsonl \
+  --endpoint http://127.0.0.1:8000 \
+  --model your-model-id \
+  --tool-choice none
+```
+
+`--tool-choice workload` 是默认值；也可统一覆盖为 `auto` 或 `required`。如果需要评估真实
+function call 行为，应在 vLLM 启动参数中启用与模型匹配的自动工具选择和 tool parser。
 
 ### 生成速度慢
 

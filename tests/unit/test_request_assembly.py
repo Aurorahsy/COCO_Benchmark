@@ -20,3 +20,10 @@ def test_runtime_target_materializes_model_independent_request() -> None:
 
     assert template.model_ref is None
     assert assembled.model_ref == "model-a"
+    assert assembled.tool_choice == template.tool_choice
+
+    overridden = assemble_request(
+        template,
+        RuntimeTarget("http://localhost:8000", "model-a", tool_choice="none"),
+    )
+    assert overridden.tool_choice == "none"

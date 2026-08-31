@@ -19,6 +19,34 @@ from coco_benchmark.telemetry import EventRecorder, SystemClock
 
 from .base import AttemptContext, CapabilityDescriptor, CompiledRequest
 
+_MAX_ERROR_BODY_CHARS = 2000
+
+
+def _http_error_message(response: httpx.Response) -> str:
+    body = response.text.strip().replace("\x00", "")
+    if len(body) > _MAX_ERROR_BODY_CHARS:
+        body = body[:_MAX_ERROR_BODY_CHARS] + "..."
+    return f"HTTP {response.status_code}: {body or response.reason_phrase}"
+
+
+def _http_error_category(response: httpx.Response) -> ErrorCategory:
+    if response.status_code == 429:
+        return ErrorCategory.RATE_LIMIT
+    if response.status_code >= 500:
+        return ErrorCategory.OVERLOAD
+    body = response.text.lower()
+    context_markers = (
+        "context length",
+        "context window",
+        "maximum context",
+        "max_model_len",
+        "too many tokens",
+        "input length",
+    )
+    if any(marker in body for marker in context_markers):
+        return ErrorCategory.CONTEXT_OVERFLOW
+    return ErrorCategory.INVALID_REQUEST
+
 
 def _message_content(message: Any) -> str | list[dict[str, Any]]:
     if len(message.content) == 1 and message.content[0].kind is ContentKind.TEXT:
@@ -144,6 +172,8 @@ class OpenAIChatAdapter:
                 headers=request.headers,
                 json=request.body,
             ) as response:
+                if response.is_error:
+                    await response.aread()
                 response.raise_for_status()
                 yield recorder.record(
                     context.request_id,
@@ -219,19 +249,21 @@ class OpenAIChatAdapter:
             if isinstance(error, httpx.TimeoutException):
                 category = ErrorCategory.TIMEOUT
             elif isinstance(error, httpx.HTTPStatusError):
-                if error.response.status_code == 429:
-                    category = ErrorCategory.RATE_LIMIT
-                elif error.response.status_code >= 500:
-                    category = ErrorCategory.OVERLOAD
-                else:
-                    category = ErrorCategory.INVALID_REQUEST
+                category = _http_error_category(error.response)
             elif isinstance(error, ValueError):
                 category = ErrorCategory.MALFORMED_STREAM
             yield recorder.record(
                 context.request_id,
                 context.attempt_id,
                 ResponseEventType.ATTEMPT_ERROR,
-                {"category": category.value, "message": str(error)},
+                {
+                    "category": category.value,
+                    "message": (
+                        _http_error_message(error.response)
+                        if isinstance(error, httpx.HTTPStatusError)
+                        else str(error)
+                    ),
+                },
             )
 
     def finalize(self, events: Sequence[ResponseEvent]) -> CanonicalResponse:

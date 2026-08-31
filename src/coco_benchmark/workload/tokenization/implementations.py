@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 
@@ -35,7 +36,15 @@ class SimpleTokenizer:
 
 
 class HuggingFaceTokenizer:
-    def __init__(self, model: str, revision: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        revision: str | None = None,
+        *,
+        fingerprint_id: str | None = None,
+        trust_remote_code: bool = False,
+        local_files_only: bool = False,
+    ) -> None:
         try:
             from transformers import AutoTokenizer
         except ImportError as error:
@@ -44,10 +53,16 @@ class HuggingFaceTokenizer:
             ) from error
         self._model = model
         self._revision = revision
-        self._tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            model,
+            revision=revision,
+            trust_remote_code=trust_remote_code,
+            local_files_only=local_files_only,
+        )
         template = self._tokenizer.chat_template or ""
         digest = sha256(template.encode("utf-8")).hexdigest()[:16]
-        self._fingerprint = f"huggingface:{model}:{revision or 'default'}:{digest}"
+        identity = fingerprint_id or model
+        self._fingerprint = f"huggingface:{identity}:{revision or 'default'}:{digest}"
 
     @property
     def fingerprint(self) -> str:
@@ -78,7 +93,22 @@ def create_tokenizer(config: Mapping[str, Any]):
         return SimpleTokenizer()
     if backend == "huggingface":
         model = config.get("model")
-        if not model:
-            raise ValueError("tokenization.model is required for huggingface backend")
-        return HuggingFaceTokenizer(str(model), config.get("revision"))
+        model_path = config.get("model_path")
+        if model and model_path:
+            raise ValueError("set only one of tokenization.model or tokenization.model_path")
+        if not model and not model_path:
+            raise ValueError(
+                "tokenization.model or tokenization.model_path is required for huggingface backend"
+            )
+        source = str(config.get("_resolved_model_path") or model_path or model)
+        fingerprint_id = None
+        if model_path:
+            fingerprint_id = f"local:{Path(str(model_path)).name}"
+        return HuggingFaceTokenizer(
+            source,
+            config.get("revision"),
+            fingerprint_id=fingerprint_id,
+            trust_remote_code=bool(config.get("trust_remote_code", False)),
+            local_files_only=bool(config.get("local_files_only", bool(model_path))),
+        )
     raise ValueError(f"unsupported tokenizer backend: {backend}")

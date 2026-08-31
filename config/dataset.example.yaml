@@ -1,35 +1,63 @@
 schema_version: "1.0"
 dataset:
+  # Logical dataset name written to manifest.json; it does not select a model.
   id: "example-progressive-agent-chains"
+  # Reproducibility seed for length jitter and request arrival timing.
   seed: 42
+  # Number of independent semantic/request chains (simulated clients).
   chains: 4
+  # Requests in each chain. Later requests retain the earlier conversation prefix.
   turns_per_chain: 4
+  # Maximum number of tokens the server may generate for every request.
   max_output_tokens: 256
   tokenization:
-    # Use simple only for offline development. Publishable runs require
-    # huggingface plus a pinned model revision.
+    # Backend used to measure input tokens. "simple" is an approximate,
+    # deterministic development counter; use "huggingface" for real runs.
     backend: simple
+
+    # Hugging Face Hub tokenizer (choose model OR model_path):
     # backend: huggingface
     # model: Qwen/Qwen3-8B
     # revision: replace-with-pinned-commit
+
+    # Local tokenizer/weight directory. Relative paths are resolved from this
+    # YAML file, not from the shell working directory. Absolute Linux and
+    # Windows paths are also supported.
+    # backend: huggingface
+    # model_path: ../models/Qwen3-8B
+    # local_files_only: true
+    # trust_remote_code: false
   length:
+    # Target input-token progression for each request in the same chain.
     start_tokens: 1000
+    # Multiplicative target growth between consecutive turns: target[n] =
+    # min(max_tokens, start_tokens * growth_factor**n).
     growth_factor: 2.0
+    # Upper bound for automatically generated input-token targets.
     max_tokens: 16000
+    # Uniform relative variation around each target; 0.05 means +/- 5%.
     jitter: 0.05
+    # Optional exact per-turn targets. When set, this replaces the four fields above.
     # target_tokens: [1000, 4000, 16000, 64000]
   timing:
+    # Poisson chain arrivals with log-normal think time inside each chain.
     mode: poisson
+    # Average rate at which new chains start. This is not the total request RPS.
     chain_starts_per_second: 1.0
+    # Median delay between requests in the same chain.
     think_time_median_ms: 2500
+    # Shape parameter of the log-normal think-time distribution.
     think_time_sigma: 0.8
   assets:
+    # System-level instruction embedded in every chain prefix.
     skill: |
       Use available tools only when necessary. Inspect inputs, call the relevant
       tool, validate structured results, and explain the final answer concisely.
+    # Semantically related text repeatedly appended until the token target is met.
     context: |
       The workspace contains source code, configuration, operational notes, and
       prior decisions. Preserve existing behavior and validate every change.
+    # OpenAI-compatible function schemas included in token counting and requests.
     tools:
       - name: search_workspace
         description: Search workspace files and return matching paths and excerpts.

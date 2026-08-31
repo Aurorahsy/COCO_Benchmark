@@ -50,7 +50,18 @@ def load_build_config(path: Path) -> dict[str, Any]:
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(value, Mapping):
         raise TypeError("dataset build config must be a mapping")
-    return dict(value)
+    config = dict(value)
+    dataset = config.get("dataset", config)
+    tokenization = dataset.get("tokenization", {})
+    if isinstance(tokenization, dict) and tokenization.get("model_path"):
+        configured_path = Path(str(tokenization["model_path"])).expanduser()
+        resolved = (
+            configured_path if configured_path.is_absolute() else path.parent / configured_path
+        )
+        if not resolved.is_dir():
+            raise ValueError(f"tokenization.model_path is not a directory: {configured_path}")
+        tokenization["_resolved_model_path"] = str(resolved.resolve())
+    return config
 
 
 def _sample_target(rng: random.Random, length: Mapping[str, Any], turn: int) -> int:

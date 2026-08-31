@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +52,7 @@ class MvpRunner:
         target: RuntimeTarget,
         output_directory: Path,
         max_in_flight: int = 128,
+        progress_callback: Callable[[int, int, int, int], None] | None = None,
     ) -> None:
         if max_in_flight <= 0:
             raise ValueError("max_in_flight must be positive")
@@ -58,6 +60,7 @@ class MvpRunner:
         self._target = target
         self._output_directory = output_directory
         self._max_in_flight = max_in_flight
+        self._progress_callback = progress_callback
 
     async def run(
         self,
@@ -79,8 +82,11 @@ class MvpRunner:
         dispatch_lags: list[float] = []
         event_handle = events_path.open("w", encoding="utf-8")
         request_handle = requests_path.open("w", encoding="utf-8")
+        completed = 0
+        succeeded = 0
 
         async def execute_one(spec: RequestSpec) -> RequestMetricSummary:
+            nonlocal completed, succeeded
             target_ns = start_ns + spec.arrival_offset_ms * 1_000_000
             delay_seconds = max(0, target_ns - monotonic_ns()) / 1_000_000_000
             if delay_seconds:
@@ -111,6 +117,15 @@ class MvpRunner:
                 }
                 request_handle.write(json.dumps(record, ensure_ascii=False) + "\n")
                 request_handle.flush()
+                completed += 1
+                succeeded += int(summary.success)
+                if self._progress_callback:
+                    self._progress_callback(
+                        completed,
+                        len(requests),
+                        succeeded,
+                        completed - succeeded,
+                    )
                 return summary
 
         try:
@@ -152,6 +167,11 @@ class MvpRunner:
         error_counts = Counter(
             item.error_category or "unknown" for item in summaries if not item.success
         )
+        error_samples = list(
+            dict.fromkeys(
+                item.error_message for item in summaries if item.error_message is not None
+            )
+        )[:3]
         status = RunStatus.COMPLETED
         if result.failed_requests or not stability["stable"] or not self_check["healthy"]:
             status = RunStatus.DEGRADED
@@ -194,7 +214,10 @@ class MvpRunner:
             stability=stability,
             client_self_check=self_check,
             artifacts=artifacts,
-            metadata={"status_history": lifecycle.history},
+            metadata={
+                "status_history": lifecycle.history,
+                "error_samples": error_samples,
+            },
         )
         (self._output_directory / "receipt.json").write_text(
             json.dumps(to_primitive(receipt), ensure_ascii=False, indent=2), encoding="utf-8"

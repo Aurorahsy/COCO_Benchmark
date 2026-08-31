@@ -80,4 +80,33 @@ async def test_openai_chat_normalizes_http_error() -> None:
         ]
     response = adapter.finalize(events)
     assert response.error_category.value == "rate_limit"
+    assert response.error_message == "HTTP 429: rate limited"
     assert events[-1].event_type is ResponseEventType.ATTEMPT_ERROR
+
+
+@pytest.mark.asyncio
+async def test_openai_chat_preserves_context_overflow_detail() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "maximum context length is 40960 tokens"}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = OpenAIChatAdapter(client)
+        request = CanonicalRequest(
+            "model",
+            (Message(Role.USER, (ContentPart(ContentKind.TEXT, "hello"),)),),
+            SamplingIntent(8),
+        )
+        events = [
+            event
+            async for event in adapter.execute(
+                adapter.compile(request, await adapter.discover("http://test")),
+                AttemptContext("run", "request", "attempt", "http://test"),
+            )
+        ]
+
+    response = adapter.finalize(events)
+    assert response.error_category.value == "context_overflow"
+    assert "maximum context length is 40960 tokens" in response.error_message

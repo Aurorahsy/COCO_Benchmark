@@ -178,6 +178,8 @@ def render_run_summary(receipt: dict[str, Any], output_directory: str) -> str:
         ("Dispatch violations", str(client["dispatch_lag_violations"])),
         ("Error categories", errors or "None"),
     ]
+    for index, message in enumerate(receipt.get("metadata", {}).get("error_samples", []), 1):
+        details.append((f"Error sample {index}", str(message)))
     return "\n\n".join(
         [
             render_table("Run Overview", overview),

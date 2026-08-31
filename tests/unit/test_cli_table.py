@@ -62,6 +62,9 @@ def test_run_summary_contains_tpot() -> None:
             "threshold_ms": 100,
         },
         "error_counts": {},
+        "metadata": {
+            "error_samples": ["HTTP 400: unsupported tool schema"],
+        },
     }
     rendered = render_run_summary(receipt, "/tmp/results")
     assert "Run Overview" in rendered
@@ -75,6 +78,7 @@ def test_run_summary_contains_tpot() -> None:
     assert "sample_size_below_30" in rendered
     assert "PASS" in rendered
     assert "FAIL" in rendered
+    assert "HTTP 400: unsupported tool schema" in rendered
     assert "None" in rendered
     for section in rendered.split("\n\n"):
         assert len({len(line) for line in section.splitlines()}) == 1

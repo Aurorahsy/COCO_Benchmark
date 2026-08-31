@@ -4,7 +4,9 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -18,6 +20,26 @@ from coco_benchmark.workload.sources import JsonlWorkloadSource
 from coco_benchmark.workload.synthetic import build_dataset, load_build_config
 
 from .table import render_run_summary
+
+
+class _ProgressPrinter:
+    def __init__(self, minimum_interval: float = 0.2) -> None:
+        self._minimum_interval = minimum_interval
+        self._last_printed = 0.0
+
+    def __call__(self, completed: int, total: int, successful: int, failed: int) -> None:
+        now = monotonic()
+        if completed != total and now - self._last_printed < self._minimum_interval:
+            return
+        percent = completed / total * 100
+        print(
+            f"\rProgress {completed}/{total} ({percent:6.2f}%) "
+            f"successful={successful} failed={failed}",
+            end="\n" if completed == total else "",
+            file=sys.stderr,
+            flush=True,
+        )
+        self._last_printed = now
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,6 +68,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-in-flight", type=int, default=128)
     run.add_argument("--connect-timeout", type=float, default=5.0)
     run.add_argument("--read-timeout", type=float, default=180.0)
+    run.add_argument(
+        "--tool-choice",
+        choices=("workload", "none", "auto", "required"),
+        default="workload",
+        help="override tool choice for every request; 'workload' preserves each record",
+    )
     run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
     run.add_argument("--metrics-endpoint", help="Prometheus endpoint, for example HOST/metrics")
     run.add_argument("--metrics-interval", type=float, default=1.0)
@@ -76,8 +104,18 @@ async def _run(args: argparse.Namespace) -> int:
     )
     async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
         adapter = OpenAIChatAdapter(client, api_key=os.getenv(args.api_key_env))
-        target = RuntimeTarget(endpoint=args.endpoint, model=args.model)
-        runner = MvpRunner(adapter, target, output_directory, args.max_in_flight)
+        target = RuntimeTarget(
+            endpoint=args.endpoint,
+            model=args.model,
+            tool_choice=None if args.tool_choice == "workload" else args.tool_choice,
+        )
+        runner = MvpRunner(
+            adapter,
+            target,
+            output_directory,
+            args.max_in_flight,
+            progress_callback=_ProgressPrinter(),
+        )
         stop = asyncio.Event()
         monitor = None
         monitor_task = None

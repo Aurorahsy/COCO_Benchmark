@@ -34,9 +34,16 @@ async def test_mvp_runner_writes_recomputable_outputs(tmp_path) -> None:
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream)
 
     output = tmp_path / "run"
+    progress = []
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        target = RuntimeTarget("http://test", "runtime-model")
-        runner = MvpRunner(OpenAIChatAdapter(client), target, output, max_in_flight=1)
+        target = RuntimeTarget("http://test", "runtime-model", tool_choice="none")
+        runner = MvpRunner(
+            OpenAIChatAdapter(client),
+            target,
+            output,
+            max_in_flight=1,
+            progress_callback=lambda *values: progress.append(values),
+        )
         result = await runner.run(JsonlWorkloadSource(workload_path).load(), run_id="run-1")
 
     assert result.successful_requests == 1
@@ -53,4 +60,6 @@ async def test_mvp_runner_writes_recomputable_outputs(tmp_path) -> None:
     assert receipt["run_id"] == "run-1"
     assert receipt["input_contract"]["request_count"] == 1
     assert receipt["error_counts"] == {}
+    assert receipt["metadata"]["error_samples"] == []
     assert {artifact["kind"] for artifact in receipt["artifacts"]} == {"events", "requests", "run"}
+    assert progress == [(1, 1, 1, 0)]
