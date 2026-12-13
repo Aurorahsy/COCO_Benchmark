@@ -12,7 +12,9 @@ from typing import Any
 import yaml
 
 from coco_benchmark.domain.common import content_hash
-from coco_benchmark.workload.tokenization import create_tokenizer
+from coco_benchmark.workload.tokenization import RequestTokenizer, create_tokenizer
+
+from .single import build_single
 
 DEFAULT_SKILL = """Use the available tools only when necessary. Inspect inputs, call the
 most relevant tool, validate its structured result, and explain the final answer concisely."""
@@ -52,7 +54,11 @@ def load_build_config(path: Path) -> dict[str, Any]:
         raise TypeError("dataset build config must be a mapping")
     config = dict(value)
     dataset = config.get("dataset", config)
+    if not isinstance(dataset, Mapping):
+        raise TypeError("dataset must be a mapping")
     tokenization = dataset.get("tokenization", {})
+    if not isinstance(tokenization, Mapping):
+        raise TypeError("dataset.tokenization must be a mapping")
     if isinstance(tokenization, dict) and tokenization.get("model_path"):
         configured_path = Path(str(tokenization["model_path"])).expanduser()
         resolved = (
@@ -100,16 +106,81 @@ def build_protocol_dataset(
     if protocol != "openai-chat":
         raise ValueError(f"unsupported dataset protocol: {protocol}")
     dataset = config.get("dataset", config)
+    if not isinstance(dataset, Mapping):
+        raise TypeError("dataset must be a mapping")
     actual_dataset_id = dataset_id or str(dataset.get("id", "synthetic-progressive"))
+    for section in ("shape", "timing", "reuse", "input", "tokenization"):
+        if section in dataset and not isinstance(dataset[section], Mapping):
+            raise TypeError(f"dataset.{section} must be a mapping")
+    if "images" in dataset:
+        raise ValueError(
+            "image datasets require visual token validation. Use plan-images for quotas"
+        )
+    mode = dataset.get("shape", {}).get("mode") if "shape" in dataset else "legacy"
+    tokenizer = create_tokenizer(dataset.get("tokenization", {}))
+    if mode == "single":
+        records, token_records, details = build_single(dataset, actual_dataset_id, tokenizer)
+    elif mode == "legacy":
+        if any(k in dataset for k in ("reuse", "input", "content", "shape")):
+            raise ValueError("set shape.mode=single for controlled QA")
+        records, token_records, details = _build_chains(dataset, actual_dataset_id, tokenizer)
+    else:
+        raise ValueError("unsupported shape.mode, use single or legacy chains without shape")
+    chain_count = len({record["chain_id"] for record in records})
+    output_directory.mkdir(parents=True, exist_ok=True)
+    requests_path = output_directory / "requests.jsonl"
+    token_path = output_directory / "tokenization.jsonl"
+    with requests_path.open("w", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    with token_path.open("w", encoding="utf-8") as handle:
+        for record in token_records:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    manifest = {
+        "schema_version": "1.0",
+        "dataset_id": actual_dataset_id,
+        "protocol": protocol,
+        "request_schema": f"{protocol}.body.v1",
+        "created_at": datetime.now(UTC).isoformat(),
+        "generator": "coco-benchmark.synthetic:v1",
+        "seed": int(dataset.get("seed", 42)),
+        "chains": chain_count,
+        "requests": len(records),
+        "content_hash": content_hash(records),
+        "tokenization": {
+            "fingerprint": tokenizer.fingerprint,
+            "production_grade": tokenizer.production_grade,
+            "includes_tools": any(row["body"].get("tools") for row in records),
+        },
+        **details,
+        "files": {"requests": "requests.jsonl", "tokenization": "tokenization.jsonl"},
+    }
+    (output_directory / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return DatasetBuildResult(
+        dataset_id=actual_dataset_id,
+        requests=len(records),
+        chains=chain_count,
+        output_directory=str(output_directory.resolve()),
+        tokenizer_fingerprint=tokenizer.fingerprint,
+        production_grade_token_counts=tokenizer.production_grade,
+    )
+
+
+def _build_chains(
+    dataset: Mapping[str, Any], dataset_id: str, tokenizer: RequestTokenizer
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     seed = int(dataset.get("seed", 42))
     chain_count = int(dataset.get("chains", 4))
     turns = int(dataset.get("turns_per_chain", 4))
     if chain_count <= 0 or turns <= 0:
         raise ValueError("chains and turns_per_chain must be positive")
     rng = random.Random(seed)
-    tokenizer = create_tokenizer(dataset.get("tokenization", {}))
     length = dataset.get("length", {})
     timing = dataset.get("timing", {})
+    if timing.get("mode", "poisson") != "poisson":
+        raise ValueError("legacy chains support timing.mode=poisson only")
     rps = float(timing.get("chain_starts_per_second", 1.0))
     if rps <= 0:
         raise ValueError("chain_starts_per_second must be positive")
@@ -117,9 +188,6 @@ def build_protocol_dataset(
     skill = str(assets.get("skill", DEFAULT_SKILL))
     context = str(assets.get("context", DEFAULT_CONTEXT))
     tools = list(assets.get("tools", [DEFAULT_TOOL]))
-    output_directory.mkdir(parents=True, exist_ok=True)
-    requests_path = output_directory / "requests.jsonl"
-    token_path = output_directory / "tokenization.jsonl"
     records: list[dict[str, Any]] = []
     token_records: list[dict[str, Any]] = []
     chain_start = 0.0
@@ -161,7 +229,7 @@ def build_protocol_dataset(
             records.append(
                 {
                     "request_id": request_id,
-                    "dataset_id": actual_dataset_id,
+                    "dataset_id": dataset_id,
                     "chain_id": chain_id,
                     "parent_request_id": previous_id,
                     "arrival_offset_ms": arrival,
@@ -188,40 +256,4 @@ def build_protocol_dataset(
             )
             previous_id = request_id
             previous_tokens = actual
-    with requests_path.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    with token_path.open("w", encoding="utf-8") as handle:
-        for record in token_records:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    manifest = {
-        "schema_version": "1.0",
-        "dataset_id": actual_dataset_id,
-        "protocol": protocol,
-        "request_schema": f"{protocol}.body.v1",
-        "created_at": datetime.now(UTC).isoformat(),
-        "generator": "coco-benchmark.synthetic:v1",
-        "seed": seed,
-        "chains": chain_count,
-        "requests": len(records),
-        "content_hash": content_hash(records),
-        "tokenization": {
-            "fingerprint": tokenizer.fingerprint,
-            "production_grade": tokenizer.production_grade,
-            "includes_tools": True,
-        },
-        "timing": dict(timing),
-        "length": dict(length),
-        "files": {"requests": "requests.jsonl", "tokenization": "tokenization.jsonl"},
-    }
-    (output_directory / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return DatasetBuildResult(
-        dataset_id=actual_dataset_id,
-        requests=len(records),
-        chains=chain_count,
-        output_directory=str(output_directory.resolve()),
-        tokenizer_fingerprint=tokenizer.fingerprint,
-        production_grade_token_counts=tokenizer.production_grade,
-    )
+    return records, token_records, {"timing": dict(timing), "length": dict(length)}

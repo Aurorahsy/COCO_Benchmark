@@ -123,3 +123,53 @@ async def test_openai_chat_discovers_served_models() -> None:
         models = await OpenAIChatAdapter(client).discover_models("http://test")
 
     assert models == ("model-a",)
+
+
+async def replay_chunks(chunks):
+    stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=stream))
+    async with httpx.AsyncClient(transport=transport) as client:
+        adapter = OpenAIChatAdapter(client)
+        request = CanonicalRequest(
+            "m", (Message(Role.USER, (ContentPart(ContentKind.TEXT, "hi"),)),), SamplingIntent(10)
+        )
+        compiled = adapter.compile(request, await adapter.discover("http://test"))
+        events = [
+            e async for e in adapter.execute(compiled, AttemptContext("r", "q", "a", "http://test"))
+        ]
+        return adapter.finalize(events), events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {"choices": [{"delta": {"role": "assistant"}, "finish_reason": "stop"}]},
+        {"choices": [{"delta": {"content": "unfinished"}}]},
+        {"usage": {"completion_tokens": 0}},
+        {"error": {"message": "failed"}},
+        {"usage": {"completion_tokens": "bad"}},
+        {"choices": [None]},
+    ],
+)
+async def test_rejects_invalid_completions(chunk):
+    from coco_benchmark.metrics import derive_attempt_latency
+
+    response, events = await replay_chunks([chunk])
+    assert response.error_category.value == "malformed_stream"
+    if "unfinished" not in str(chunk):
+        assert derive_attempt_latency(events).ttft_ms is None
+
+
+@pytest.mark.asyncio
+async def test_tool_call_without_text_reassembled():
+    parts = [
+        {"index": 0, "id": "id", "function": {"name": "find", "arguments": "{"}},
+        {"index": 0, "function": {"arguments": "}"}},
+    ]
+    response, _ = await replay_chunks(
+        [{"choices": [{"delta": {"tool_calls": [part]}}]} for part in parts]
+        + [{"choices": [{"finish_reason": "tool_calls"}]}]
+    )
+    assert response.error_category is None
+    assert response.tool_calls[0]["function"] == {"name": "find", "arguments": "{}"}

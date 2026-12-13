@@ -52,11 +52,16 @@ def derive_attempt_latency(events: Iterable[ResponseEvent]) -> AttemptLatency:
             ResponseEventType.REASONING_DELTA,
             ResponseEventType.TOOL_CALL_DELTA,
         }
-        outputs = [event for event in ordered if event.event_type in visible_types]
-        if not outputs:
-            outputs = [
-                event for event in ordered if event.event_type is ResponseEventType.CHUNK_RECEIVED
-            ]
+        # A single SSE chunk can contain several deltas, or only metadata.
+        outputs = []
+        chunk = None
+        for event in ordered:
+            if event.event_type is ResponseEventType.CHUNK_RECEIVED:
+                chunk = event
+            elif event.event_type in visible_types:
+                arrival = chunk or event
+                if not outputs or outputs[-1] is not arrival:
+                    outputs.append(arrival)
         granularity = "chunk" if outputs else "unknown"
     ttft_ms = (
         (outputs[0].client_monotonic_ns - started.client_monotonic_ns) / 1_000_000

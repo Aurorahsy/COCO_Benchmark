@@ -6,6 +6,8 @@
 - Hugging Face chat template 与 tools token 统计。
 - OpenAI Chat Completions SSE 回放。
 - E2E、TTFT、token/chunk 粒度输出间隔。
+- 单轮定长合成 QA、正文重复配额、图片组逻辑编号预检。
+- 单次回放的 TPOT、吞吐量、客户端在途并发、联合 Goodput 和整轮 SLA 检查。
 - Prometheus 轮询与 vLLM、vLLM Ascend、MindIE、NPU 核心指标规范化。
 - Linux CI、ruff、pytest 和覆盖率门禁。
 
@@ -15,7 +17,8 @@
 - MindIE 官方 exporter 多版本 fixtures。
 - Ascend `npu-smi` exporter 集成测试和多卡聚合。
 - 多进程、分布式负载发生器及客户端饱和检测。
-- Goodput、SLO、分层报告与可视化。
+- 分层报告、独立测量窗口、SLA 自动调压与容量复测。
+- 实际图片素材绑定、视觉 token 预算和多模态回放。
 - SGLang 引擎指标适配。
 - Agent 工具执行与任务完成时间评价。
 

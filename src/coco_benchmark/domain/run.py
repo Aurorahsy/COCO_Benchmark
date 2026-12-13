@@ -54,5 +54,6 @@ class BenchmarkRunReceipt:
     stability: Mapping[str, Any]
     client_self_check: Mapping[str, Any]
     artifacts: tuple[ArtifactReference, ...]
+    throughput: Mapping[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)

@@ -31,8 +31,11 @@ class LatencyMetricTests(unittest.TestCase):
             [
                 event(0, ResponseEventType.ATTEMPT_STARTED, 0),
                 event(1, ResponseEventType.CHUNK_RECEIVED, 10_000_000),
-                event(2, ResponseEventType.CHUNK_RECEIVED, 30_000_000),
-                event(3, ResponseEventType.STREAM_CLOSED, 40_000_000),
+                event(2, ResponseEventType.TEXT_DELTA, 11_000_000),
+                event(3, ResponseEventType.REASONING_DELTA, 12_000_000),
+                event(4, ResponseEventType.CHUNK_RECEIVED, 30_000_000),
+                event(5, ResponseEventType.TEXT_DELTA, 31_000_000),
+                event(6, ResponseEventType.STREAM_CLOSED, 40_000_000),
             ]
         )
         self.assertEqual(result.output_granularity, "chunk")

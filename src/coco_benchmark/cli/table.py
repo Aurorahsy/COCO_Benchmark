@@ -105,47 +105,64 @@ def render_run_summary(receipt: dict[str, Any], output_directory: str) -> str:
             f"{sla['goodput_ratio'] * 100:.2f}%",
         ),
     ]
-    latency_rows = [
-        (
-            "TTFT",
-            "Time to first token",
-            _value(sla["ttft_p50_ms"]),
-            _value(sla["ttft_p95_ms"]),
-            _value(sla["ttft_p99_ms"]),
-            _value(sla["thresholds"]["ttft_ms"]),
-            _slo_result(sla["ttft_p99_ms"], sla["thresholds"]["ttft_ms"]),
-        ),
-        (
-            "TPOT",
-            "Time per output token",
-            _value(sla["tpot_p50_ms"]),
-            _value(sla["tpot_p95_ms"]),
-            _value(sla["tpot_p99_ms"]),
-            _value(sla["thresholds"]["tpot_ms"]),
-            _slo_result(sla["tpot_p99_ms"], sla["thresholds"]["tpot_ms"]),
-        ),
-        (
-            "E2E",
-            "End-to-end latency",
-            _value(sla["e2e_p50_ms"]),
-            _value(sla["e2e_p95_ms"]),
-            _value(sla["e2e_p99_ms"]),
-            _value(sla["thresholds"]["e2e_ms"]),
-            _slo_result(sla["e2e_p99_ms"], sla["thresholds"]["e2e_ms"]),
-        ),
-        (
-            "ITL",
-            "Request ITL p99",
-            _value(sla["inter_output_p50_ms"]),
-            _value(sla["inter_output_p95_ms"]),
-            _value(sla["inter_output_p99_ms"]),
-            _value(sla["thresholds"]["inter_output_p99_ms"]),
-            _slo_result(
-                sla["inter_output_p99_ms"],
-                sla["thresholds"]["inter_output_p99_ms"],
-            ),
-        ),
+    if "goodput_unknown" in sla:
+        unknown = sla["goodput_unknown"]
+        request_rows.append(
+            ("SLA unknown", str(unknown), f"{unknown / total:.2%}" if total else "-")
+        )
+    metrics = [
+        ("TTFT", "First output", "ttft", "ttft_ms"),
+        ("TPOT", "Time per output token", "tpot", "tpot_ms"),
+        ("E2E", "End to end", "e2e", "e2e_ms"),
     ]
+    granularity = sla.get("output_granularity")
+    for kind, label in (("token", "ITL"), ("chunk", "Chunk gap")):
+        if granularity == kind or sla.get(f"{kind}_samples"):
+            metrics.append((label, f"Request {label} p99", kind, "inter_output_p99_ms"))
+    if granularity is None:
+        metrics.append(("Gap", "Request gap p99", "inter_output", "inter_output_p99_ms"))
+    latency_rows = []
+    for label, meaning, key, limit in metrics:
+        threshold = sla["thresholds"][limit]
+        latency_rows.append(
+            (
+                label,
+                meaning,
+                _value(sla.get(f"{key}_samples")),
+                *(_value(sla.get(f"{key}_p{q}_ms")) for q in (50, 90, 95, 99)),
+                _value(threshold),
+                _slo_result(sla.get(f"{key}_p99_ms"), threshold),
+            )
+        )
+    rates = receipt.get("throughput")
+    throughput = []
+    if rates:
+        throughput.append(
+            render_table(
+                "Trace throughput",
+                [
+                    (
+                        "Completed QPS / QPM",
+                        f"{_value(rates['completed_qps'])} / {_value(rates['completed_qpm'])}",
+                    ),
+                    ("Success QPS", _value(rates["successful_qps"])),
+                    ("Goodput QPS", _value(rates["goodput_qps"])),
+                    (
+                        "Input TPS / TPM",
+                        f"{_value(rates['input_tps'])} / {_value(rates['input_tpm'])}",
+                    ),
+                    (
+                        "Output TPS / TPM",
+                        f"{_value(rates['output_tps'])} / {_value(rates['output_tpm'])}",
+                    ),
+                    ("Decode TPS p50", _value(sla.get("decode_p50_tps"))),
+                    (
+                        "In flight avg / peak",
+                        f"{_value(rates['mean_in_flight'])} / {_value(rates['peak_in_flight'])}",
+                    ),
+                ],
+            )
+        )
     check_rows = [
         (
             "Success rate",
@@ -178,15 +195,23 @@ def render_run_summary(receipt: dict[str, Any], output_directory: str) -> str:
         ("Dispatch violations", str(client["dispatch_lag_violations"])),
         ("Error categories", errors or "None"),
     ]
+    if sla["thresholds"].get("min_decode_tps") is not None:
+        details.append(("Min decode TPS", _value(sla["thresholds"]["min_decode_tps"])))
+    for name, verdict in sla.get("window_checks", {}).items():
+        actual = sla["goodput_ratio"] if name == "min_goodput_ratio" else sla[name]
+        op = ">=" if name == "min_goodput_ratio" else "<="
+        limit = sla["thresholds"][name]
+        details.append((f"Run {name}", f"{_value(actual)} {op} {_value(limit)}: {verdict.upper()}"))
     for index, message in enumerate(receipt.get("metadata", {}).get("error_samples", []), 1):
         details.append((f"Error sample {index}", str(message)))
     return "\n\n".join(
         [
             render_table("Run Overview", overview),
             render_grid("Request Outcome", ("Outcome", "Count", "Share"), request_rows),
+            *throughput,
             render_grid(
                 "Latency & SLA (ms)",
-                ("Metric", "Meaning", "p50", "p95", "p99", "SLO", "Result"),
+                ("Metric", "Meaning", "N", "p50", "p90", "p95", "p99", "SLO", "p99 check"),
                 latency_rows,
             ),
             render_grid(

@@ -1,0 +1,9 @@
+dataset:
+  seed: 42
+  shape: {mode: single, requests: 100}
+  content: {qa: 1.0}
+  tokenization: {backend: simple}
+  input: {mode: fixed, tokens: 512, tolerance_tokens: 0}
+  reuse:
+    duplicate: {ratio: 0.30}
+  timing: {mode: steady, requests_per_second: 20}

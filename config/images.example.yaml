@@ -1,0 +1,8 @@
+# plan-images allocates logical slots only. No pixels or visual tokens are generated.
+dataset:
+  seed: 42
+  shape: {mode: single, requests: 100}
+  images:
+    request_ratio: 1.0
+    count_weights: {1: 0.40, 2: 0.30, 3: 0.20, 4: 0.10}
+    reuse: {strategy: ordered_group, image_ratio: 0.90, group_ratio: 0.90, strict: true}

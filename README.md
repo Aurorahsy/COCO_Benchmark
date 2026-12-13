@@ -7,6 +7,9 @@ COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能
 - 不包含部署地址、模型名和解码参数的数据集 bundle。
 - 真实 tokenizer/chat template 计数，包括 tool schema。
 - 渐进请求链、Poisson 到达和链内 think time。
+- 单轮合成 QA 的定长输入、正文重复配额与等间隔或泊松到达。示例见 [single.example.yaml](config/single.example.yaml)。
+- 通过 `plan-images` 预估图片组与唯一素材数量，目前仅生成逻辑分配计划。
+- 客户端实际在途并发、QPS、TPS、分钟折算值、单请求和整轮 SLA 检查。
 - 流式请求回放及 E2E、TTFT、TPOT、ITL/inter-chunk latency。
 - 原始事件、请求级指标和运行元数据持久化。
 - vLLM、vLLM Ascend、MindIE 与 NPU Prometheus 指标规范化。

@@ -10,16 +10,19 @@ from time import monotonic
 from uuid import uuid4
 
 import httpx
+import yaml
 
 from coco_benchmark import __version__
 from coco_benchmark.config import load_request_profile
 from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
+from coco_benchmark.metrics import SlaThresholds
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.workload import load_dataset_bundle
 from coco_benchmark.workload.sources import JsonlWorkloadSource
 from coco_benchmark.workload.synthetic import build_protocol_dataset, load_build_config
+from coco_benchmark.workload.synthetic.quotas import plan_images
 
 from .table import render_run_summary
 
@@ -53,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     validate = subparsers.add_parser("validate-workload", help="validate a JSONL workload")
     validate.add_argument("workload", type=Path)
+    images = subparsers.add_parser("plan-images", help="plan offline image slots without media")
+    images.add_argument("--config", type=Path, required=True)
+    images.add_argument("--include-assignments", action="store_true")
     build = subparsers.add_parser("build-dataset", help="build a protocol-bound dataset bundle")
     build.add_argument("protocol", choices=("openai-chat",))
     build.add_argument("--dataset-id", required=True)
@@ -72,6 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--run-id", default=None)
     run.add_argument("--api-key-env", default="OPENAI_API_KEY")
     run.add_argument("--max-in-flight", type=int, default=128)
+    sla = run.add_argument_group("SLA thresholds")
+    defaults = SlaThresholds()
+    sla.add_argument("--ttft-ms", type=float, default=defaults.ttft_ms, help="per request")
+    sla.add_argument("--tpot-ms", type=float, default=defaults.tpot_ms, help="per request")
+    sla.add_argument("--min-decode-tps", type=float, help="per-request decode tokens/s")
+    sla.add_argument("--ttft-p90-ms", type=float, help="whole-run p90 among successful requests")
+    sla.add_argument("--min-goodput-ratio", type=float, help="whole-run joint pass ratio (0..1)")
     run.add_argument("--connect-timeout", type=float, default=5.0)
     run.add_argument("--read-timeout", type=float, default=180.0)
     run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
@@ -96,6 +109,13 @@ async def _run(args: argparse.Namespace) -> int:
             "--dataset-id <id> --config <dataset.yaml> --output-dir <directory>"
         )
     endpoint = _normalize_endpoint(args.server)
+    thresholds = SlaThresholds(
+        ttft_ms=args.ttft_ms,
+        tpot_ms=args.tpot_ms,
+        min_decode_tps=args.min_decode_tps,
+        ttft_p90_ms=args.ttft_p90_ms,
+        min_goodput_ratio=args.min_goodput_ratio,
+    )
     bundle = load_dataset_bundle(args.dataset, args.dataset_id, args.protocol)
     requests = bundle.load_requests()
     request_profile = load_request_profile(args.request_config)
@@ -127,6 +147,7 @@ async def _run(args: argparse.Namespace) -> int:
             output_directory,
             args.max_in_flight,
             progress_callback=_ProgressPrinter(),
+            thresholds=thresholds,
             run_metadata={
                 "dataset_id": bundle.dataset_id,
                 "dataset_protocol": bundle.protocol,
@@ -156,13 +177,23 @@ async def _run(args: argparse.Namespace) -> int:
                 await monitor_task
         if monitor and monitor.errors:
             for warning in monitor.errors:
-                print(f"warning: metrics collection: {warning}")
+                print(f"warning: metrics collection: {warning}", file=sys.stderr)
+    receipt = json.loads((output_directory / "receipt.json").read_text(encoding="utf-8"))
     if args.output_format == "json":
-        print(json.dumps(to_primitive(result), ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    **to_primitive(result),
+                    "throughput": receipt["throughput"],
+                    "sla": receipt["sla"],
+                },
+                ensure_ascii=False,
+            )
+        )
     else:
-        receipt = json.loads((output_directory / "receipt.json").read_text(encoding="utf-8"))
         print(render_run_summary(receipt, result.output_directory))
-    return 0 if result.failed_requests == 0 else 1
+    gates = receipt["sla"]["window_checks"]
+    return 0 if not result.failed_requests and all(v == "pass" for v in gates.values()) else 1
 
 
 def main() -> int:
@@ -174,6 +205,12 @@ def main() -> int:
             return 0
         if args.command == "validate-workload":
             return _validate(args.workload)
+        if args.command == "plan-images":
+            plan = plan_images(load_build_config(args.config))
+            if not args.include_assignments:
+                del plan["assignments"]
+            print(json.dumps(plan))
+            return 0
         if args.command == "build-dataset":
             result = build_protocol_dataset(
                 load_build_config(args.config),
@@ -186,7 +223,7 @@ def main() -> int:
         if args.command == "run":
             return asyncio.run(_run(args))
         parser.error(f"unknown command: {args.command}")
-    except (OSError, TypeError, ValueError, httpx.HTTPError) as error:
+    except (OSError, TypeError, ValueError, httpx.HTTPError, yaml.YAMLError) as error:
         parser.exit(2, f"error: {error}\n")
     return 2
 

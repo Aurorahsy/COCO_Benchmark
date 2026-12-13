@@ -64,6 +64,86 @@ def _message_content(message: Any) -> str | list[dict[str, Any]]:
     return output
 
 
+class InvalidStream(ValueError):
+    """A frame violates the streaming response contract."""
+
+
+def _validate_chunk(chunk: Any) -> None:
+    if not isinstance(chunk, dict):
+        raise InvalidStream("SSE data must be an object")
+    if chunk.get("error") is not None:
+        raise InvalidStream(f"stream error: {str(chunk['error'])[:_MAX_ERROR_BODY_CHARS]}")
+    usage = chunk.get("usage")
+    if usage is not None:
+        if not isinstance(usage, dict):
+            raise InvalidStream("invalid usage")
+        details = usage.get("prompt_tokens_details")
+        if details is not None and not isinstance(details, dict):
+            raise InvalidStream("invalid prompt token details")
+        for count in (
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            (details or {}).get("cached_tokens"),
+        ):
+            if count is not None and (type(count) is not int or count < 0):
+                raise InvalidStream("invalid token count")
+    choices = chunk.get("choices", [])
+    if not isinstance(choices, list):
+        raise InvalidStream("invalid choices")
+    for choice in choices:
+        if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+            raise InvalidStream("expected one completion per request")
+        delta = choice.get("delta")
+        if delta is not None and not isinstance(delta, dict):
+            raise InvalidStream("invalid delta")
+        for key in ("content", "reasoning_content"):
+            value = (delta or {}).get(key)
+            if value is not None and not isinstance(value, str):
+                raise InvalidStream(f"invalid {key} delta")
+        reason = choice.get("finish_reason")
+        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+            raise InvalidStream("invalid finish_reason")
+
+
+def _merge_calls(events: Sequence[ResponseEvent]) -> tuple[dict[str, Any], ...]:
+    calls: dict[int, dict[str, Any]] = {}
+    for event in events:
+        if event.event_type is not ResponseEventType.TOOL_CALL_DELTA:
+            continue
+        fragments = event.payload["tool_calls"]
+        if not isinstance(fragments, list):
+            raise InvalidStream("invalid tool call array")
+        for part in fragments:
+            if not isinstance(part, dict) or type(part.get("index")) is not int:
+                raise InvalidStream("invalid tool call index")
+            call = calls.setdefault(
+                part["index"],
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "",
+                        "arguments": "",
+                    },
+                },
+            )
+            if part.get("id"):
+                call["id"] = part["id"]
+            function = part.get("function", {})
+            if not isinstance(function, dict):
+                raise InvalidStream("invalid tool function")
+            for key in ("name", "arguments"):
+                value = function.get(key)
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise InvalidStream(f"invalid tool {key}")
+                    call["function"][key] += value
+    for call in calls.values():
+        fn = call["function"]
+        if not fn["name"].strip() or not isinstance(json.loads(fn["arguments"]), dict):
+            raise InvalidStream("tool call requires a name and JSON object arguments")
+    return tuple(calls[index] for index in sorted(calls))
+
+
 class OpenAIChatAdapter:
     """OpenAI-compatible Chat Completions streaming adapter.
 
@@ -220,6 +300,7 @@ class OpenAIChatAdapter:
                         chunk = json.loads(data)
                     except json.JSONDecodeError as error:
                         raise ValueError(f"malformed SSE JSON: {error.msg}") from error
+                    _validate_chunk(chunk)
                     yield recorder.record(
                         context.request_id,
                         context.attempt_id,
@@ -337,11 +418,27 @@ class OpenAIChatAdapter:
         error_category = (
             ErrorCategory(str(error_event.payload["category"])) if error_event else None
         )
+        message = str(error_event.payload.get("message")) if error_event else None
+        calls = ()
+        reason = finish_event.payload["finish_reason"] if finish_event else None
+        if error_event is None:
+            try:
+                if not finish_event or events[-1].event_type is not ResponseEventType.STREAM_CLOSED:
+                    raise ValueError("incomplete chat stream: missing finish or stream close")
+                calls = _merge_calls(events)
+                if reason == "tool_calls" and not calls:
+                    raise ValueError("missing tool calls")
+                if not (text.strip() or reasoning.strip() or calls):
+                    raise ValueError("empty chat completion")
+            except ValueError as error:
+                error_category = ErrorCategory.MALFORMED_STREAM
+                message = str(error)
         return CanonicalResponse(
             text=text,
             reasoning=reasoning,
+            tool_calls=calls,
             usage=usage,
-            finish_reason=(finish_event.payload.get("finish_reason") if finish_event else None),
+            finish_reason=reason,
             error_category=error_category,
-            error_message=(str(error_event.payload.get("message")) if error_event else None),
+            error_message=message,
         )

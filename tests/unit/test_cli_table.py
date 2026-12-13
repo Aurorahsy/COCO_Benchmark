@@ -74,7 +74,8 @@ def test_run_summary_contains_tpot() -> None:
     assert "Diagnostics" in rendered
     assert "Artifacts" in rendered
     assert "TPOT" in rendered
-    assert "Request ITL p99" in rendered
+    assert "Request gap p99" in rendered
+    assert "ITL" not in rendered
     assert "sample_size_below_30" in rendered
     assert "PASS" in rendered
     assert "FAIL" in rendered

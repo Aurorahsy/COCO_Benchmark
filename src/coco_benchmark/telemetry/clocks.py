@@ -10,7 +10,7 @@ class Clock(Protocol):
 
 class SystemClock:
     def monotonic_ns(self) -> int:
-        return time.monotonic_ns()
+        return time.perf_counter_ns()
 
     def wall_time(self) -> str:
         return datetime.now(UTC).isoformat()

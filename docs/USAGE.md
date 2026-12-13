@@ -100,6 +100,29 @@ PowerShell 对应写法为 `$env:OPENAI_API_KEY = "your-key"`。不要把真实�
 
 ## 3. 数据集配置
 
+### 单轮定长 QA
+
+```bash
+coco-benchmark build-dataset openai-chat --dataset-id qa --config config/single.example.yaml --output-dir datasets/generated/qa
+coco-benchmark validate-workload datasets/generated/qa/requests.jsonl
+```
+
+示例的 `shape.mode: single` 生成 100 条独立的合成问答，省略工具定义。每条目标为 512 个输入 token，按 20 请求/秒等间隔到达。示例使用开发计数器，正式测量请换成与部署匹配的 Hugging Face tokenizer。固定输入通过调整填充上下文实现，适用于压力测试。每条按完整模板复核，无法满足 `input.tolerance_tokens` 时构建失败。
+
+`reuse.duplicate.ratio: 0.30` 表示 70 个唯一正文和 30 个副本。分母是全部逻辑请求数，按完整正文计数，不衡量 token 前缀。相同种子下调整时序不会改变正文顺序。单轮 `timing.mode` 支持 `steady` 和 `poisson`，未指定时默认每秒 1 次泊松到达。清单记录 `unique_bodies` 和 `duplicate_ratio`。精确配额必须能用整数请求实现。
+
+### 图片素材配额预检
+
+```bash
+coco-benchmark plan-images --config config/images.example.yaml
+```
+
+示例把 100 个请求分别分配到含 1、2、3、4 张图的四个桶，每桶按 90% 重复率复用有序图片组。共需 20 张不同图片组成 10 组，产生 200 次引用。追加 `--include-assignments` 可以输出每个请求的逻辑图片编号，空数组代表纯文本。每桶的请求数和唯一组数必须是整数，单图与组重复率须一致。
+
+该入口只规划编号，结果包含 `media_verified: false`。尚未加载图片、测算视觉 token 或发送多模态请求。`build-dataset` 当前拒绝包含 `images` 的配置。
+
+### 渐进多轮数据集
+
 入口配置是 `config/dataset.example.yaml`。
 
 ### 内容与链
@@ -217,6 +240,20 @@ tokenization:
 生成器通过模型的 `apply_chat_template` 统计完整 messages 和 tools。不同 tokenizer 会生成独立指纹；不同指纹的 token 指标不能直接混用。
 
 ## 6. 结果文件
+
+### 单次回放和 SLA
+
+```bash
+coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/qa --dataset-id qa --ttft-ms 2000 --ttft-p90-ms 2000 --min-decode-tps 30 --min-goodput-ratio 0.90
+```
+
+- `--ttft-ms` 和 `--tpot-ms` 是单请求上限，默认 2000 和 200 ms。默认还检查 E2E ≤ 30000 ms、存在输出间隔时请求内间隔 p99 ≤ 200 ms。可选的 `--min-decode-tps` 使用单请求 1000 / TPOT_ms。只有一个输出 token 时 TPOT 不适用，显式要求最低解码速度时无法判定。
+- `--ttft-p90-ms` 检查成功请求的整轮 TTFT P90。`--min-goodput-ratio` 检查同一请求通过所有适用门槛的数量占总请求数的比例。必需指标缺失且没有已知违规时计入 unknown。显式整轮检查失败、无法判定或出现请求失败时退出码为 1。参数错误为 2。表格中的 p99 对照列只作诊断。
+- `throughput` 的窗口从回放计时开始到最后一个尝试终止，包含计划等待。完成 QPS 包括失败请求。输入和输出 TPS 分别统计成功请求的 usage，任一侧计数不完整时该侧显示 N/A。QPM 和 TPM 是整轮每秒速率乘 60，不代表实测滚动分钟峰值。
+- 平均在途并发用所有客户端尝试的持续时间之和除以整轮时间。峰值按尝试起止事件统计，不能据此推断引擎实际运行数。`queue_wait_ms` 为并发槽位等待，`dispatch_lag_ms` 包含等待和请求编译。
+- Chat 流要求有效输出和 finish_reason。空响应、未正常结束的流或无法重组的工具参数记为失败。同一 SSE 分片的多个增量只记一个到达时刻。CLI 与 JSON 区分 token ITL 和有效分片间隔。
+
+### 产物清单
 
 每次运行写入 `results/<run-id>/`：
 

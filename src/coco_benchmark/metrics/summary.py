@@ -41,6 +41,7 @@ class RequestMetricSummary:
     finish_reason: str | None
     error_category: str | None
     error_message: str | None
+    decode_tps: float | None = None
 
 
 def summarize_request(
@@ -69,6 +70,7 @@ def summarize_request(
         e2e_ms=latency.e2e_ms,
         ttft_ms=latency.ttft_ms,
         tpot_ms=tpot_ms,
+        decode_tps=1000 / tpot_ms if tpot_ms else None,
         output_granularity=latency.output_granularity,
         inter_output_count=len(intervals),
         inter_output_p50_ms=_percentile(intervals, 0.50),
