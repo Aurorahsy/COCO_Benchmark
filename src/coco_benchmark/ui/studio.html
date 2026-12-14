@@ -35,7 +35,12 @@ dialog .tools{justify-content:flex-end;margin-top:16px}
 #readings{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:22px 0}
 .reading{padding:16px 16px 10px;border:1px solid var(--border);border-radius:12px;display:grid;gap:3px}
 .reading strong{font-size:26px;letter-spacing:-.8px}
-.reading svg{width:100%;height:44px;margin-top:8px}
+.reading svg{width:100%;height:44px;margin-top:8px;overflow:visible;cursor:crosshair;touch-action:pan-y}
+.reading svg>*{pointer-events:none}
+.reading.inspecting{border-color:#acbbf9;background:#f8faff}
+#sampleTip{position:fixed;z-index:10;pointer-events:none;max-width:calc(100vw - 16px);padding:11px 14px;border-radius:10px;background:#172440;color:#fff;box-shadow:0 6px 20px #16264e30;font-size:13px;line-height:1.65}
+#sampleTip small{display:block;color:#c9d6f4;font-size:12px}
+#sampleValue{display:block;font-size:15px;margin:3px 0}
 #reportLink{border-radius:7px;color:white;background:var(--blue);padding:8px 14px}
 #liveHint{margin-top:14px;display:block}
 #form small{overflow-wrap:anywhere}
@@ -64,6 +69,11 @@ main{padding-bottom:36px}
 <div id="track"><span id="fill"></span></div>
 <div class="line"><strong id="liveCount"></strong><span id="elapsed"></span></div>
 <div id="readings"></div>
+<div id="sampleTip" role="tooltip" hidden>
+<small id="sampleTime"></small><strong id="sampleValue"></strong>
+<div id="sampleDetail"></div><small id="sampleProgress"></small>
+</div>
+<small>悬停或轻触曲线查看采样详情，使用左右方向键逐点查看。</small>
 <small id="liveHint"></small>
 </section>
 <div id="setup" hidden><div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">逐请求校验 KV Cache 命中率，按并发轮次判断达标情况。</div></div>

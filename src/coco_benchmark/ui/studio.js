@@ -154,18 +154,129 @@ $("export").onclick=()=>{
 };
 
 const series=[
-  ["active","实时在途",s=>"峰值 "+s.peak+(s.external?"":" / 上限 "+s.concurrency)],
-  ["ttft_ms","平均 TTFT · ms",s=>s.firsts+" 条首输出"],
-  ["tpot_ms","平均 TPOT · ms",s=>s.decodes+" 条有效样本"],
-  ["output_tps","输出 TPS",s=>s.usage+" 条有效用量"],
-  ["completed_qps","完成 QPS",s=>s.done+" 条终止"]
+  ["active","实时在途","条",s=>"峰值 "+s.peak+(s.external?"":" / 上限 "+s.concurrency)],
+  ["ttft_ms","平均 TTFT","ms",s=>s.firsts+" 条首输出"],
+  ["tpot_ms","平均 TPOT","ms",s=>s.decodes+" 条有效样本"],
+  ["output_tps","输出 TPS","tokens/s",s=>s.usage+" 条有效用量"],
+  ["completed_qps","完成 QPS","请求/s",s=>s.done+" 条终止"]
 ];
-const history=[];
+const samples=[];
+const tip=$("sampleTip");
+let selection=null;
+const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+const sampleX=i=>samples.length===1?90:180*i/(samples.length-1);
+
+function hideSample(){
+  if(!selection)return;
+  selection.chart.card.classList.remove("inspecting");
+  selection.chart.svg.removeAttribute("aria-describedby");
+  selection=null;
+  tip.hidden=true;
+  for(const chart of charts)chart.cursor.setAttribute("visibility","hidden");
+}
+function showSample(chart,index,ratio=null){
+  if(!samples.length)return;
+  if(selection?.chart!==chart)hideSample();
+  const row=samples[index];
+  selection={chart,row,ratio};
+  chart.card.classList.add("inspecting");
+  chart.svg.setAttribute("aria-describedby","sampleTip");
+  const x=sampleX(index);
+  for(const c of charts){
+    c.svg.setAttribute("aria-valuenow",index+1);
+    c.cursor.setAttribute("visibility","visible");
+    c.cursor.setAttribute("transform","translate("+x+",0)");
+    const y=c.heights[index];
+    c.dot.setAttribute("visibility",y==null?"hidden":"inherit");
+    if(y!=null)c.dot.setAttribute("cy",y);
+  }
+  const value=row[chart.key];
+  const digits=chart.key==="completed_qps"?4:2;
+  const phase=row.state==="failed"?"执行中断":row.state==="finished"?"已完成":
+    row.wave?"测量第 "+row.wave+" 轮":"预热";
+  $("sampleTime").textContent=row.clock+" · 已用 "+fmt(row.elapsed,1)+" 秒";
+  $("sampleValue").textContent=chart.title+"　"+(Number.isFinite(value)?fmt(value,digits)+" "+chart.unit:"暂无有效样本");
+  $("sampleDetail").textContent=chart.hint(row)+" · "+phase;
+  $("sampleProgress").textContent="完成 "+row.done+(row.total?" / "+row.total:"")+"　失败 "+row.failed+"　在途 "+fmt(row.active);
+  tip.hidden=false;
+  const rect=chart.svg.getBoundingClientRect();
+  const left=rect.left+rect.width*x/180-tip.offsetWidth/2;
+  const top=rect.top-tip.offsetHeight-10;
+  tip.style.left=clamp(left,8,window.innerWidth-tip.offsetWidth-8)+"px";
+  tip.style.top=clamp(top>=8?top:rect.bottom+10,8,window.innerHeight-tip.offsetHeight-8)+"px";
+}
+function svgNode(tag,attrs){
+  const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  return node;
+}
+// Keep the SVG and its handlers mounted while new measurements arrive.
+function createChart([key,title,unit,hint]){
+  const card=document.createElement("div");card.className="reading";
+  const label=document.createElement("small"),value=document.createElement("strong"),detail=document.createElement("small");
+  label.textContent=title+(unit==="ms"?" · ms":"");
+  const color=key==="active"?"#07877d":"#455ce0";
+  const svg=svgNode("svg",{viewBox:"0 0 180 44",preserveAspectRatio:"none",tabindex:0,
+    role:"slider","aria-label":title+"采样点","aria-valuemin":1});
+  const line=svgNode("path",{fill:"none",stroke:color,"stroke-width":2.5,"stroke-linecap":"round","stroke-linejoin":"round"});
+  const cursor=svgNode("g",{visibility:"hidden"});
+  const dot=svgNode("circle",{cx:0,r:4,fill:color,stroke:"white","stroke-width":1.5});
+  cursor.append(svgNode("line",{x1:0,y1:0,x2:0,y2:44,stroke:color,"stroke-opacity":.55,"stroke-dasharray":"3 2"}),dot);
+  svg.append(line,cursor);card.append(label,value,detail,svg);$("readings").append(card);
+  const chart={key,title,unit,hint,card,value,detail,svg,line,cursor,dot,heights:[]};
+  function point(e){
+    const rect=svg.getBoundingClientRect();
+    const ratio=clamp((e.clientX-rect.left)/rect.width,0,1);
+    showSample(chart,Math.round(ratio*(samples.length-1)),ratio);
+  }
+  svg.onpointerenter=svg.onpointermove=svg.onpointerdown=point;
+  svg.onpointerleave=e=>{if(e.pointerType!=="touch"&&selection?.chart===chart)hideSample()};
+  svg.onpointercancel=svg.onblur=()=>{if(selection?.chart===chart)hideSample()};
+  svg.onfocus=()=>{if(selection?.chart!==chart)showSample(chart,samples.length-1)};
+  svg.onkeydown=e=>{
+    if(e.key==="Escape"){hideSample();return}
+    const last=samples.length-1;
+    const i=selection?.chart===chart?samples.indexOf(selection.row):last;
+    const next={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:last}[e.key];
+    if(next==null)return;
+    e.preventDefault();showSample(chart,clamp(next,0,last));
+  };
+  return chart;
+}
+const charts=series.map(createChart);
+document.addEventListener("pointerdown",e=>{if(!e.target.closest(".reading svg"))hideSample()});
+window.addEventListener("scroll",hideSample,{passive:true});
+window.addEventListener("resize",hideSample);
+
+function updateCharts(s){
+  if(samples.length&&samples[0].job_id!==s.job_id){
+    hideSample();samples.length=0;
+  }
+  samples.push({...s,clock:new Date().toLocaleTimeString("zh-CN",{hour12:false})});
+  if(samples.length>60)samples.shift();
+  for(const chart of charts){
+    const {key,svg}=chart;
+    chart.value.textContent=fmt(s[key]);
+    chart.detail.textContent=chart.hint(s);
+    const vals=samples.map(row=>row[key]);
+    const max=Math.max(0,...vals.filter(Number.isFinite))||1;
+    chart.heights=vals.map(v=>Number.isFinite(v)?41-38*v/max:null);
+    // A gap denotes missing evidence. Draw even a single isolated sample.
+    const path=chart.heights.map((y,i)=>y==null?"":(chart.heights[i-1]==null?"M":"L")+sampleX(i)+" "+y+"h0").join(" ");
+    chart.line.setAttribute("d",path);
+    svg.setAttribute("aria-valuemax",samples.length);
+  }
+  if(selection){
+    const {chart,row,ratio}=selection;
+    // Hover tracks the pointer. Keyboard navigation retains the chosen timestamp.
+    showSample(chart,ratio==null?Math.max(0,samples.indexOf(row)):Math.round(ratio*(samples.length-1)),ratio);
+  }
+  if(!selection)for(const c of charts)c.svg.setAttribute("aria-valuenow",samples.length);
+}
 function display(s){
   running=s.state==="running";
   $("live").hidden=false;
   if(running)$("setup").hidden=true;
-  if(history.length&&history[0].job_id!==s.job_id)history.length=0;
   $("liveTitle").textContent=running?"压测进行中":s.state==="failed"?"执行中断":"压测完成";
   $("liveModel").textContent=s.external?"只读跟踪 · "+s.job_id:s.model+" · 任务 "+s.job_id.slice(0,8)+" · 输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens)+(s.force_max?" · 强制输出":" · 允许提前结束");
   $("livePhase").textContent=running?(s.done===s.total?"正在核验报告":s.wave?"测量第 "+s.wave+" / "+s.rounds+" 轮":"预热中"):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");
@@ -179,22 +290,7 @@ function display(s){
   $("elapsed").textContent="已用 "+fmt(s.elapsed,1)+" 秒";
   $("reportLink").hidden=s.state!=="finished";
   if(s.state==="finished")$("reportLink").href="/#"+s.index;
-  history.push(s);if(history.length>60)history.shift();
-  $("readings").replaceChildren();
-  for(const [key,title,hint] of series){
-    const card=document.createElement("div");card.className="reading";
-    for(const [tag,text] of [["small",title],["strong",fmt(s[key])],["small",hint(s)]]){
-      const node=document.createElement(tag);node.textContent=text;card.append(node);
-    }
-    const vals=history.map(row=>row[key]);
-    const max=Math.max(1,...vals.filter(Number.isFinite));
-    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-    svg.setAttribute("viewBox","0 0 180 44");svg.setAttribute("preserveAspectRatio","none");
-    const line=document.createElementNS(svg.namespaceURI,"polyline");
-    line.setAttribute("points",vals.map((v,i)=>v==null?"":(180*i/Math.max(1,vals.length-1))+","+(41-38*v/max)).join(" "));
-    line.setAttribute("fill","none");line.setAttribute("stroke",key==="active"?"#07877d":"#455ce0");
-    line.setAttribute("stroke-width","2.5");svg.append(line);card.append(svg);$("readings").append(card);
-  }
+  updateCharts(s);
   $("liveHint").textContent=s.message||"每秒更新 · 曲线保留最近 60 次采样。含预热，TPS 按已成功完成请求的输出用量累计计算。— 表示尚无有效样本。";
 }
 async function monitor(){
@@ -206,7 +302,7 @@ async function monitor(){
   }
   $("connecting").hidden=true;
   if(state.state==="idle"){
-    running=false;$("live").hidden=true;
+    hideSample();running=false;$("live").hidden=true;
   }else display(state);
   if(running){setTimeout(monitor,state.catching_up?50:1000);return}
   $("setup").hidden=false;
@@ -228,7 +324,7 @@ $("run").onclick=()=>busy(async()=>{
     if(!running)throw error;
     return;
   }
-  history.length=0;running=true;window.scrollTo(0,0);await monitor();
+  running=true;window.scrollTo(0,0);await monitor();
 });
 $("form").oninput=update;
 monitor();
