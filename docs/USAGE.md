@@ -86,15 +86,29 @@ coco-benchmark run 127.0.0.1:8000 openai-chat \
 
 请求级 TPOT 定义为 `(E2E - TTFT) / (output_tokens - 1)`。只有服务返回可靠 usage 且 `output_tokens > 1` 时才计算；它不依赖 SSE chunk 数。
 
-如果服务需要 API Key：
+### 2.5 服务地址和 API Key
+
+标准 OpenAI Chat 服务可直接传 `host:port`、根地址、以 `/v1` 结尾的地址或完整的 `/v1/chat/completions` 地址。网关前缀会保留，路径只拼接一次。省略协议时默认 HTTP。远程带密钥请求请显式指定 HTTPS。
 
 ```bash
-export OPENAI_API_KEY='your-key'
+coco-benchmark run https://gateway.example.com/team/v1 openai-chat --model demo --dataset datasets/generated/example --dataset-id example-v1 --ask-api-key
 ```
 
-PowerShell 对应写法为 `$env:OPENAI_API_KEY = "your-key"`。不要把真实密钥写入 YAML、命令历史或 Git 仓库。
+自定义路由用 `--api-url` 传完整 POST 地址，必须同时指定 `--model`。客户端不会追加路径或请求模型列表。不要再传位置参数 server。两种方式都要求兼容 OpenAI Chat 的流式响应。
 
-也可以通过 `--api-key-env` 指定其他环境变量名。
+```bash
+coco-benchmark run openai-chat --api-url https://gateway.example.com/team/generate --model demo --dataset datasets/generated/example --dataset-id example-v1 --api-key-env COCO_API_KEY
+```
+
+| 认证选项 | 行为 |
+| --- | --- |
+| 不传 | 默认读取 OPENAI_API_KEY，变量不存在时匿名 |
+| `--ask-api-key` | 在终端隐藏输入，无法隐藏输入时报错 |
+| `--api-key-env COCO_API_KEY` | 读取指定环境变量，缺失时报错 |
+| `--api-key-file /path/to/key` | 从 UTF-8 单行文件读取，文件应保存在仓库外 |
+| `--no-api-key` | 明确禁用 Bearer 认证，忽略默认环境变量 |
+
+以上显式选项互斥。只提供密钥值，不带 Bearer 前缀。密钥在模型发现和推理请求中注入，不写入配置、数据包或回执。不要把密钥放到 URL、命令行明文参数或 YAML。URL 会记录在报告中，带账号、查询串或片段的地址不接受。错误中的完整密钥会被遮盖，服务返回的正文和其他敏感信息仍需自行保护。
 
 `request.yaml` 是可选的。未传入时使用默认生成参数；最终解析值和哈希会写入 receipt。
 
@@ -110,6 +124,25 @@ coco-benchmark validate-workload datasets/generated/qa/requests.jsonl
 示例的 `shape.mode: single` 生成 100 条独立的合成问答，省略工具定义。每条目标为 512 个输入 token，按 20 请求/秒等间隔到达。示例使用开发计数器，正式测量请换成与部署匹配的 Hugging Face tokenizer。固定输入通过调整填充上下文实现，适用于压力测试。每条按完整模板复核，无法满足 `input.tolerance_tokens` 时构建失败。
 
 `reuse.duplicate.ratio: 0.30` 表示 70 个唯一正文和 30 个副本。分母是全部逻辑请求数，按完整正文计数，不衡量 token 前缀。相同种子下调整时序不会改变正文顺序。单轮 `timing.mode` 支持 `steady` 和 `poisson`，未指定时默认每秒 1 次泊松到达。清单记录 `unique_bodies` 和 `duplicate_ratio`。精确配额必须能用整数请求实现。
+
+### 单轮输入分布与前缀复用
+
+```bash
+coco-benchmark build-dataset openai-chat --dataset-id prefix --config config/prefix.example.yaml --output-dir datasets/generated/prefix
+```
+
+示例含 100 条 4096 token 输入，10 个组内基准、60 条不同的非基准正文和 30 条整条副本。非基准唯一请求应与各自基准共享前 3072 个 token 并在下一处不同。查看 tokenization.jsonl 的 `anchor_id`、`lcp_tokens`、`duplicate_of`、正文与 token 哈希。manifest 的 `prefix.group_token_ratio` 只对非基准唯一请求用共享长度之和除以实测总长度。基准先进入计划，不保证完成先后或服务端缓存命中。
+
+单轮数据的 dataset.input 可选以下写法。
+
+| 模式 | YAML 示例 | 含义 |
+| --- | --- | --- |
+| 定长 | `{mode: fixed, tokens: 4096}` | 以完整聊天模板计数 |
+| 分桶 | `{mode: buckets, weights: {512: 0.7, 2048: 0.3}}` | 正权重之和为 1，按最大余数分配，余数相同优先较小长度 |
+| 递增 | `{mode: progressive, start: 512, step: 256}` | 每条独立请求递增，不引入对话历史 |
+| 显式序列 | `{mode: progressive, targets: [512, 768, 1024]}` | 按请求顺序指定非递减目标，条数必须一致 |
+
+`reuse.prefix` 支持 `reference: anchor`、`groups`、`ratio` 和 `tolerance_tokens`。按长度分别组建，每个长度至少一组且每组至少两个唯一正文。不同长度不共享整条副本。前缀目标取实测长度乘比例后取最近整数，恰好一半取偶数。前缀与输入长度容差均默认 0。若约束冲突、固定模板前缀过长或无空间容纳问题，构建报错。正式实验请固定与部署匹配的词表和模板，开发词表只用于测试。
 
 ### 图片素材配额预检
 
@@ -191,6 +224,16 @@ response:
 `ignore_eos: true` 与 `max_output_tokens` 组合用于请求定长输出；它属于 vLLM 等引擎的
 OpenAI-compatible 扩展，严格接口可能拒绝该字段。请求配置中的未知字段会在发送压测请求前报错。
 当前 TTFT/ITL 计算依赖流式事件，因此 `response.stream` 必须保持为 `true`。
+
+### 逐请求输出预算
+
+```bash
+coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/prefix --dataset-id prefix --request-config config/request.buckets.yaml --no-api-key
+```
+
+运行配置的 `output: {mode: buckets, caps: [128, 512], weights: [0.8, 0.2], seed: 42}` 为 100 条请求分配 80 个 128 上限和 20 个 512 上限。也可用 `output: {mode: sequence, caps: [128, 512]}` 明确指定两条请求的上限。序列顺序为数据包记录顺序。不能同时配置 output 与 generation.max_output_tokens。
+
+服务收到每条请求的 max_tokens。requests.jsonl 的 plan_index 从 0 开始，max_output_tokens 保存预算，output_budget_status 比较服务 usage 与预算。普通上限标为 within_cap 或 exceeded，启用 ignore_eos 时标为 matched 或 mismatch。缺少 usage 标为 unknown。receipt.json 的 input_contract.replay.output_budget 保存配额和顺序哈希，metadata.output_budget_status 汇总实测结果。verify 会复核预算。实际生成长度仍由服务决定，预算偏差与延迟 SLA 分开统计。
 
 ## 5. Tokenizer
 

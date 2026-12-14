@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
 from time import monotonic
@@ -14,6 +13,8 @@ import yaml
 
 from coco_benchmark import __version__
 from coco_benchmark.config import load_request_profile
+from coco_benchmark.config.connection import normalize_endpoint as _normalize_endpoint
+from coco_benchmark.config.connection import resolve_api_key
 from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.domain.run import MeasurementWindow
 from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
@@ -71,7 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--config", type=Path, required=True)
     build.add_argument("--output-dir", type=Path, required=True)
     run = subparsers.add_parser("run", help="execute the MVP OpenAI Chat benchmark")
-    run.add_argument("server", help="inference server host:port or http(s) URL")
+    run.add_argument("server", nargs="?", help="host:port, base URL or /v1/chat/completions URL")
+    run.add_argument("--api-url", help="exact Chat Completions URL (requires --model)")
     run.add_argument("protocol", choices=("openai-chat",))
     run.add_argument("--dataset", type=Path)
     run.add_argument("--dataset-id")
@@ -82,7 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--output-dir", type=Path, default=Path("results"))
     run.add_argument("--run-id", default=None)
-    run.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    auth = run.add_mutually_exclusive_group()
+    auth.add_argument(
+        "--api-key-env", help="required key variable (default: optional OPENAI_API_KEY)"
+    )
+    auth.add_argument("--api-key-file", type=Path, help="read a single key from a local file")
+    auth.add_argument("--ask-api-key", action="store_true", help="prompt without echo")
+    auth.add_argument("--no-api-key", action="store_true", help="disable bearer authentication")
     run.add_argument("--max-in-flight", type=int, default=128)
     run.add_argument(
         "--candidates", type=int, help="extra prepared requests (default: max-in-flight)"
@@ -135,7 +143,13 @@ async def _run(args: argparse.Namespace) -> int:
         window = MeasurementWindow(args.measure_ms, args.warmup_ms, args.drain_ms)
     elif args.warmup_ms or args.drain_ms is not None:
         raise ValueError("--warmup-ms and --drain-ms require --measure-ms")
-    endpoint = _normalize_endpoint(args.server)
+    if (args.server is None) == (args.api_url is None):
+        raise ValueError("specify either server or --api-url")
+    if args.api_url is not None and not args.model:
+        raise ValueError("--api-url requires --model because the model discovery path is unknown")
+    endpoint = _normalize_endpoint(
+        args.server if args.api_url is None else args.api_url, exact=args.api_url is not None
+    )
     thresholds = SlaThresholds(
         ttft_ms=args.ttft_ms,
         tpot_ms=args.tpot_ms,
@@ -148,6 +162,12 @@ async def _run(args: argparse.Namespace) -> int:
     request_profile = load_request_profile(args.request_config)
     run_id = args.run_id or str(uuid4())
     output_directory = args.output_dir / run_id
+    api_key = resolve_api_key(
+        env=args.api_key_env,
+        file=args.api_key_file,
+        prompt=args.ask_api_key,
+        disabled=args.no_api_key,
+    )
     timeout = httpx.Timeout(
         connect=args.connect_timeout,
         read=args.read_timeout,
@@ -159,7 +179,7 @@ async def _run(args: argparse.Namespace) -> int:
         max_keepalive_connections=args.max_in_flight,
     )
     async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
-        adapter = OpenAIChatAdapter(client, api_key=os.getenv(args.api_key_env))
+        adapter = OpenAIChatAdapter(client, api_key=api_key, exact_url=args.api_url is not None)
         model = args.model
         if model is None:
             models = await adapter.discover_models(endpoint)
@@ -182,6 +202,7 @@ async def _run(args: argparse.Namespace) -> int:
             thresholds=thresholds,
             window=window,
             run_metadata={
+                "exact_api_url": args.api_url is not None,
                 "dataset_id": bundle.dataset_id,
                 "dataset_protocol": bundle.protocol,
                 "request_schema": bundle.request_schema,
@@ -273,17 +294,6 @@ def main() -> int:
     except (OSError, TypeError, ValueError, httpx.HTTPError, yaml.YAMLError) as error:
         parser.exit(2, f"error: {error}\n")
     return 2
-
-
-def _normalize_endpoint(server: str) -> str:
-    value = server.strip().rstrip("/")
-    if not value:
-        raise ValueError("server is required")
-    if "://" not in value:
-        value = "http://" + value
-    if not value.startswith(("http://", "https://")):
-        raise ValueError("server must use http or https")
-    return value
 
 
 if __name__ == "__main__":

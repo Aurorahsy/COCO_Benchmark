@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from coco_benchmark.domain.budgets import OutputPlan
 from coco_benchmark.domain.request import RequestProfile, SamplingIntent
 
 _GENERATION_FIELDS = {
@@ -27,7 +28,7 @@ def load_request_profile(path: Path | None) -> RequestProfile:
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(value, Mapping):
         raise TypeError("request config must be a mapping")
-    unknown_sections = set(value) - {"schema_version", "generation", "tools", "response"}
+    unknown_sections = set(value) - {"schema_version", "generation", "tools", "response", "output"}
     if unknown_sections:
         raise ValueError(f"unknown request config sections: {sorted(unknown_sections)}")
     generation = value.get("generation", {})
@@ -57,7 +58,30 @@ def load_request_profile(path: Path | None) -> RequestProfile:
     stream = bool(response.get("stream", True))
     if not stream:
         raise ValueError("response.stream=false is not supported by the streaming benchmark")
+    output = None
+    if "output" in value:
+        if "max_output_tokens" in generation:
+            raise ValueError("output conflicts with generation.max_output_tokens")
+        plan = value["output"]
+        if not isinstance(plan, Mapping) or not isinstance(plan.get("caps"), list):
+            raise ValueError("output requires a caps list")
+        mode = plan.get("mode")
+        allowed = {"mode", "caps"}
+        if mode == "buckets":
+            allowed.update({"weights", "seed"})
+            if not isinstance(plan.get("weights"), list) or type(plan.get("seed", 42)) is not int:
+                raise ValueError("output buckets require a weights list and integer seed")
+        elif mode != "sequence":
+            raise ValueError("output.mode must be buckets or sequence")
+        if set(plan) - allowed:
+            raise ValueError("unsupported output fields")
+        output = OutputPlan(
+            tuple(plan["caps"]),
+            tuple(plan["weights"]) if mode == "buckets" else None,
+            plan.get("seed", 42),
+        )
     return RequestProfile(
+        output=output,
         sampling=sampling,
         tool_choice=None if tool_mode == "preserve" else tool_mode,
         stream=stream,

@@ -20,12 +20,17 @@ class RuntimeTarget:
             raise ValueError("target model is required")
 
 
-def assemble_request(template: CanonicalRequest, target: RuntimeTarget) -> CanonicalRequest:
+def assemble_request(
+    template: CanonicalRequest, target: RuntimeTarget, *, cap: int | None = None
+) -> CanonicalRequest:
     """Materialize a wire-ready request without mutating its workload template."""
 
+    sampling = target.request_profile.sampling
+    if cap is not None:
+        sampling = replace(sampling, max_output_tokens=cap)
     values = {
         "model_ref": target.model,
-        "sampling": target.request_profile.sampling,
+        "sampling": sampling,
         "stream": target.request_profile.stream,
         "include_usage": target.request_profile.include_usage,
         "stop": target.request_profile.stop,

@@ -13,6 +13,7 @@ from time import perf_counter_ns
 from typing import Any
 from uuid import uuid4
 
+from coco_benchmark.domain.budgets import budget_status
 from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.domain.response import ResponseEvent, ResponseEventType
 from coco_benchmark.domain.run import (
@@ -101,10 +102,16 @@ class MvpRunner:
         self._output_directory.mkdir(parents=True, exist_ok=True)
         events_path = self._output_directory / "events.jsonl"
         requests_path = self._output_directory / "requests.jsonl"
+        profile = self._target.request_profile
+        caps = (
+            profile.output.resolve(len(requests))
+            if profile.output
+            else [profile.sampling.max_output_tokens] * len(requests)
+        )
         capabilities = await self._adapter.discover(self._target.endpoint)
 
         def compile_one(index: int) -> CompiledRequest:
-            request = assemble_request(requests[index].payload, self._target)
+            request = assemble_request(requests[index].payload, self._target, cap=caps[index])
             return self._adapter.compile(request, capabilities)
 
         scheduler = ReplayScheduler(
@@ -122,6 +129,7 @@ class MvpRunner:
         completed = 0
         succeeded = 0
 
+        budget_counts: Counter[str] = Counter()
         summaries: list[RequestMetricSummary] = []
         observations: list[Observation] = []
 
@@ -172,6 +180,11 @@ class MvpRunner:
                 **to_primitive(summary),
                 "chain_id": spec.chain_id,
                 "arrival_offset_ms": spec.arrival_offset_ms,
+                "plan_index": index,
+                "max_output_tokens": caps[index],
+                "output_budget_status": budget_status(
+                    summary.output_tokens, caps[index], profile.sampling.ignore_eos
+                ),
                 "planned_ns": target_ns,
                 "eligible_ns": ready_ns,
                 "slot_acquired_ns": acquired_ns,
@@ -191,6 +204,7 @@ class MvpRunner:
                 observations.append(
                     Observation(summary, target_ns, sent_ns, events[-1].client_monotonic_ns)
                 )
+            budget_counts[record["output_budget_status"]] += 1
             summaries.append(summary)
             return record
 
@@ -325,6 +339,11 @@ class MvpRunner:
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,
                     "capture": to_primitive(self._capture),
+                    "output_budget": {
+                        "caps_hash": content_hash(caps),
+                        "ignore_eos": profile.sampling.ignore_eos,
+                        "counts": dict(Counter(str(x) for x in caps)),
+                    },
                     "measurement_window": to_primitive(self._window),
                 },
                 evaluation=to_primitive(self._thresholds),
@@ -347,6 +366,7 @@ class MvpRunner:
                 "status_history": lifecycle.history,
                 "trace_start_ns": start_ns,
                 "error_samples": error_samples,
+                "output_budget_status": dict(budget_counts),
                 "scheduler": scheduler_stats,
                 "telemetry": pipeline.stats(),
             },

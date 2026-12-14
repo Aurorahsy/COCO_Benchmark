@@ -8,6 +8,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from coco_benchmark.domain.budgets import budget_status
 from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.domain.response import ErrorCategory, ResponseEvent, ResponseEventType
 from coco_benchmark.domain.run import MeasurementWindow
@@ -82,12 +83,32 @@ def _attempts(lines, run_id):
 
 def _rebuild(path, receipt, refs, start, minimal, issues):
     records = {}
+    budget = receipt["input_contract"]["replay"].get("output_budget")
+    caps = {}
     for row in _lines(path / "requests.jsonl", refs["requests"], issues):
         key = row["attempt_id"]
         if key in records:
             raise ValueError(f"requests.jsonl: duplicate {key}")
         records[key] = row
+        if budget is not None:
+            idx, cap = row["plan_index"], row["max_output_tokens"]
+            if type(idx) is not int or type(cap) is not int or cap <= 0 or idx in caps:
+                raise ValueError(f"requests.jsonl: invalid plan index or cap for {key}")
+            caps[idx] = cap
+    if budget is not None:
+        if set(caps) != set(range(len(records))):
+            raise ValueError("requests.jsonl: incomplete output plan")
+        _compare(
+            budget,
+            {
+                "caps_hash": content_hash([caps[i] for i in range(len(caps))]),
+                "counts": dict(Counter(str(cap) for cap in caps.values())),
+            },
+            "input_contract.replay.output_budget",
+            issues,
+        )
     observations = []
+    budget_counts = Counter()
     lines = _lines(path / "events.jsonl", refs["events"], issues)
     for events in _attempts(lines, receipt["run_id"]):
         first = events[0]
@@ -110,6 +131,11 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
         if not start <= planned <= sent:
             raise ValueError(f"requests.jsonl: invalid plan for {first.attempt_id}")
         expected = {**to_primitive(summary), "dispatch_lag_ms": (sent - planned) / 1e6}
+        if budget is not None:
+            expected["output_budget_status"] = budget_status(
+                summary.output_tokens, row["max_output_tokens"], budget["ignore_eos"]
+            )
+            budget_counts[expected["output_budget_status"]] += 1
         if receipt["schema_version"] == "1.1" or "planned_ns" in row:
             eligible, acquired = row["eligible_ns"], row["slot_acquired_ns"]
             if not planned <= eligible <= acquired <= sent:
@@ -128,6 +154,10 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
         observations.append(Observation(summary, planned, sent, terminal))
     if records or not observations:
         raise ValueError("events.jsonl: missing attempts")
+    if budget is not None and receipt["metadata"].get("output_budget_status") != dict(
+        budget_counts
+    ):
+        issues.append("receipt.metadata.output_budget_status: mismatch")
     return observations
 
 

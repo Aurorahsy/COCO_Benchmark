@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .budgets import OutputPlan
 from .common import Metadata
 
 
@@ -108,3 +109,4 @@ class RequestProfile:
     stream: bool = True
     include_usage: bool = True
     stop: tuple[str, ...] = ()
+    output: OutputPlan | None = None

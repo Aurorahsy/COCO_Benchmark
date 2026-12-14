@@ -1,0 +1,8 @@
+schema_version: "1.0"
+generation:
+  temperature: 0
+output:
+  mode: buckets
+  caps: [128, 512]
+  weights: [0.8, 0.2]
+  seed: 42

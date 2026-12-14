@@ -22,8 +22,10 @@ from .base import AttemptContext, CapabilityDescriptor, CompiledRequest
 _MAX_ERROR_BODY_CHARS = 2000
 
 
-def _http_error_message(response: httpx.Response) -> str:
+def _http_error_message(response: httpx.Response, secret: str | None = None) -> str:
     body = response.text.strip().replace("\x00", "")
+    if secret:
+        body = body.replace(secret, "[redacted]")
     if len(body) > _MAX_ERROR_BODY_CHARS:
         body = body[:_MAX_ERROR_BODY_CHARS] + "..."
     return f"HTTP {response.status_code}: {body or response.reason_phrase}"
@@ -154,9 +156,12 @@ class OpenAIChatAdapter:
         self,
         client: httpx.AsyncClient,
         api_key: str | None = None,
+        *,
+        exact_url: bool = False,
     ) -> None:
         self._client = client
         self._api_key = api_key
+        self._exact_url = exact_url
 
     async def discover_models(self, endpoint: str) -> tuple[str, ...]:
         headers = {"accept": "application/json"}
@@ -267,7 +272,9 @@ class OpenAIChatAdapter:
             context.request_id, context.attempt_id, ResponseEventType.ATTEMPT_STARTED
         )
         try:
-            url = context.endpoint.rstrip("/") + request.path
+            url = (
+                context.endpoint if self._exact_url else context.endpoint.rstrip("/") + request.path
+            )
             headers = dict(request.headers)
             if self._api_key:
                 headers["authorization"] = f"Bearer {self._api_key}"
@@ -358,17 +365,20 @@ class OpenAIChatAdapter:
                 category = _http_error_category(error.response)
             elif isinstance(error, ValueError):
                 category = ErrorCategory.MALFORMED_STREAM
+            message = (
+                _http_error_message(error.response, self._api_key)
+                if isinstance(error, httpx.HTTPStatusError)
+                else str(error)
+            )
+            if self._api_key:
+                message = message.replace(self._api_key, "[redacted]")
             yield recorder.record(
                 context.request_id,
                 context.attempt_id,
                 ResponseEventType.ATTEMPT_ERROR,
                 {
                     "category": category.value,
-                    "message": (
-                        _http_error_message(error.response)
-                        if isinstance(error, httpx.HTTPStatusError)
-                        else str(error)
-                    ),
+                    "message": message,
                 },
             )
 

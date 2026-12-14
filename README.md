@@ -79,6 +79,14 @@ coco-benchmark run 127.0.0.1:8000 openai-chat \
 
 服务只有一个模型时会通过 `/v1/models` 自动发现。服务同时暴露多个模型时，使用可选的 `--model <id>` 明确选择。服务地址、模型和 `request.yaml` 解码参数不会写入或修改数据集。
 
+使用网关时可传完整 API 地址，按提示隐藏输入密钥。
+
+```bash
+coco-benchmark run openai-chat --api-url https://gateway.example.com/v1/chat/completions --model demo --ask-api-key --dataset datasets/generated/example --dataset-id example-v1
+```
+
+自动化可用 `--api-key-env COCO_API_KEY` 或 `--api-key-file`，本地匿名服务用 `--no-api-key`。参见[连接方式与输入输出配置](docs/USAGE.md)，单轮前缀和预算示例分别在 [prefix.example.yaml](config/prefix.example.yaml) 与 [request.buckets.yaml](config/request.buckets.yaml)。
+
 默认输出为边界对齐的终端汇总表；自动化场景可以追加 `--output-format json`。TPOT 使用服务返回的 output token usage 计算，不使用 SSE chunk 数代替 token 数。
 
 ## 输出

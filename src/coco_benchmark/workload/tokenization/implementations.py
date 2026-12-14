@@ -21,18 +21,23 @@ class SimpleTokenizer:
     def production_grade(self) -> bool:
         return False
 
-    def count_request(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        tools: Sequence[Mapping[str, Any]],
-    ) -> int:
+    def _lexemes(self, messages, tools) -> list[str]:
         rendered = json.dumps(
             {"messages": messages, "tools": tools},
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         )
-        return len(self._pattern.findall(rendered))
+        return self._pattern.findall(rendered)
+
+    def count_request(self, messages, tools) -> int:
+        return len(self._lexemes(messages, tools))
+
+    def token_ids(self, messages, tools) -> list[int]:
+        # Each regex lexeme has one deterministic development ID.
+        return [
+            int.from_bytes(word.encode("utf-8"), "big") for word in self._lexemes(messages, tools)
+        ]
 
 
 class HuggingFaceTokenizer:
@@ -60,7 +65,9 @@ class HuggingFaceTokenizer:
             local_files_only=local_files_only,
         )
         template = self._tokenizer.chat_template or ""
-        digest = sha256(template.encode("utf-8")).hexdigest()[:16]
+        vocab = self._tokenizer.get_vocab() if hasattr(self._tokenizer, "get_vocab") else {}
+        identity_bytes = json.dumps([template, vocab], sort_keys=True).encode("utf-8")
+        digest = sha256(identity_bytes).hexdigest()[:16]
         identity = fingerprint_id or model
         self._fingerprint = f"huggingface:{identity}:{revision or 'default'}:{digest}"
 
@@ -72,11 +79,14 @@ class HuggingFaceTokenizer:
     def production_grade(self) -> bool:
         return True
 
-    def count_request(
+    def count_request(self, messages, tools) -> int:
+        return len(self.token_ids(messages, tools))
+
+    def token_ids(
         self,
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
-    ) -> int:
+    ) -> list[int]:
         kwargs: dict[str, Any] = {
             "tokenize": True,
             "add_generation_prompt": True,
@@ -84,7 +94,9 @@ class HuggingFaceTokenizer:
         if tools:
             kwargs["tools"] = list(tools)
         token_ids = self._tokenizer.apply_chat_template(list(messages), **kwargs)
-        return len(token_ids)
+        if isinstance(token_ids, Mapping):
+            token_ids = token_ids["input_ids"]
+        return list(token_ids)
 
 
 def create_tokenizer(config: Mapping[str, Any]):
