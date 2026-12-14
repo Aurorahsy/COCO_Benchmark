@@ -76,7 +76,7 @@ main{padding-bottom:36px}
 <small>悬停或轻触曲线查看采样详情，使用左右方向键逐点查看。</small>
 <small id="liveHint"></small>
 </section>
-<div id="setup" hidden><div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">逐请求校验 KV Cache 命中率，按并发轮次判断达标情况。</div></div>
+<div id="setup" hidden><div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">按请求校验 KV Cache 命中率和延迟，实时跟踪在途并发。</div></div>
 </div>
 <section class="card templateBar"><label for="preset">已有模板</label><select id="preset" aria-label="配置预设"></select>
 <button id="new">＋ 新建</button><button id="importBtn">导入 YAML</button><input hidden id="upload" type="file" accept=".yaml,.yml,.json">
@@ -105,20 +105,29 @@ main{padding-bottom:36px}
 <small>计入输入长度和共享前缀。将随请求发送并写入下载的配置单，请勿填写敏感信息。</small></details>
 </div></section>
 <section class="card"><h2><b class="step">3</b>并发与缓存目标</h2><div class="fields">
-<label>并发线程<input type="number" id="concurrency" min="1" max="128"></label>
-<label>请求数量方式<select id="sizeMode"><option value="total">按总条数（含预热）</option><option value="rounds">按测量轮数</option></select></label>
-<label id="roundField">测量轮数<input type="number" id="rounds" min="1" max="999"></label>
+<label>请求调度<select id="schedule">
+<option value="continuous">持续并发 · 完成即补位</option>
+<option value="steady">等间隔到达</option>
+<option value="poisson">泊松到达</option>
+<option value="waves">同步轮次 · 整轮等待</option>
+</select></label>
+<label><span id="concurrencyLabel">目标并发</span><input type="number" id="concurrency" min="1" max="128"></label>
+<label id="rateField" hidden>目标速率（请求/秒）<input type="number" id="rps" step="any" min="0.000001"></label>
+<label id="seedField" hidden>泊松随机种子<input type="number" id="seed" min="0" max="4294967295"></label>
+<small class="full" id="scheduleHint"></small>
+<label>请求数量方式<select id="sizeMode"><option value="total">按总条数（含预热）</option><option value="rounds" id="groupsOption">按测量组数</option></select></label>
+<label id="roundField"><span id="groupsLabel">测量组数</span><input type="number" id="rounds" min="1" max="999"></label>
 <label id="totalField">总条数（含预热）<input type="number" id="total_requests" min="2" max="20000"></label>
-<label>输出策略<select id="force"><option value="off">允许提前结束</option><option value="on">强制达到上限 · ignore_eos</option></select></label>
+<label class="full">输出策略<select id="force"><option value="off">允许提前结束</option><option value="on">强制达到上限 · ignore_eos</option></select></label>
 <small id="forceHint" class="full" hidden>需要服务支持 ignore_eos。会核对每次用量，可能增加耗时与费用。</small>
 <label>输入长度（tokens）<input type="number" id="input_tokens" min="1"></label>
 <label>输出上限（tokens）<input type="number" id="max_output_tokens" min="1"></label>
 <label>命中率目标（%）<input type="number" id="ratio" min="0" max="99.99" step="0.01"></label>
 <label>容差（百分点）<input type="number" id="tolerance" min="0" max="99.99" step="0.01"></label>
-<small class="full">每个线程先预热一次。所有线程完成本轮后，再一起发起下一轮。任何一次偏离都会影响结论。</small>
+<small class="full">每条测量请求都要达到缓存目标和延迟要求。预热计入请求总数和吞吐。</small>
 </div></section></div>
 <aside class="card"><h2>运行计划</h2><div class="hero">预计请求总数<strong id="total">—</strong><small id="mix"></small></div>
-<dl><dt>共享前缀</dt><dd id="shared"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
+<dl><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
 <small>预览仅构建负载，远程词表可能需要下载。启动后会调用推理 API，可能产生费用。</small>
 <button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>
 <div id="note" role="status"></div>

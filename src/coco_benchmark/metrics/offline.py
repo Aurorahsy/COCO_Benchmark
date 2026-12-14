@@ -211,15 +211,18 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
     items = [r.summary for r in rows]
     duration = max(r.terminal for r in rows) - start
     sla = aggregate_sla(items, slo)
-    if replay.get("mode") == "threaded_waves":
-        plan = SteadyPlan(**replay["steady"])
+    if "steady" in replay:
+        # Receipts written before schedule selection always used a barrier.
+        plan = SteadyPlan(**{"schedule": "waves", **replay["steady"]})
+        if replay.get("mode") != f"threaded_{plan.schedule}":
+            raise ValueError("inconsistent steady replay mode")
         if plan.force_max != replay["output_budget"]["ignore_eos"] or replay["output_budget"][
             "counts"
         ] != {str(plan.max_output_tokens): plan.total}:
             raise ValueError("inconsistent steady output budget")
         sla["steady"] = evaluate_waves(rows, plan, slo)
         sla["window_checks"]["steady"] = sla["steady"]["decision"]
-    elif "steady" in replay or "steady" in receipt["sla"]:
+    elif str(replay.get("mode")).startswith("threaded_") or "steady" in receipt["sla"]:
         raise ValueError("inconsistent steady replay mode")
     rates = aggregate_throughput(
         items, [(r.started, r.terminal) for r in rows], duration, int(sla["goodput_requests"])

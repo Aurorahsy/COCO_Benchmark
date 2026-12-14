@@ -338,6 +338,8 @@ coco-benchmark report results/window-demo
 
 运行 `coco-benchmark studio` 打开配置与执行工作台，或运行 `coco-benchmark presets` 搜索配置单。参见 [Web 工作台](../README.md#web-工作台) 和 [CLI 快速指南](../README.md#cli-快速指南)。
 
+`coco-benchmark steady smoke --concurrency 10 --total-requests 40` 默认预览持续并发。按 [请求调度](../README.md#请求调度) 选择等间隔、泊松到达或旧版同步轮次。使用 `--execute` 才会发压。
+
 ### 离线报告界面
 
 ```bash

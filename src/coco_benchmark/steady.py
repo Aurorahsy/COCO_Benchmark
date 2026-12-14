@@ -123,6 +123,15 @@ def cli(args):
     load = raw.setdefault("load", {})
     if not isinstance(load, dict):
         raise TypeError("load must be a mapping")
+    if args.schedule:
+        load["schedule"] = args.schedule
+        if args.schedule in ("continuous", "waves"):
+            load.pop("requests_per_second", None)
+            load.pop("seed", None)
+    if args.rps is not None:
+        load["requests_per_second"] = args.rps
+    if args.seed is not None:
+        load["seed"] = args.seed
     if args.total_requests is not None:
         load.pop("rounds", None)
     if args.rounds is not None:

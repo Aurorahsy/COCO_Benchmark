@@ -2,6 +2,20 @@
 const $=id=>document.getElementById(id);
 const keys=["concurrency","input_tokens","max_output_tokens","ratio","tolerance"];
 const fmt=(x,n=2)=>Number.isFinite(x)?x.toLocaleString("zh-CN",{maximumFractionDigits:n}):"—";
+const scheduleNames={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"};
+function scheduleText(plan){
+  return scheduleNames[plan.schedule]+(plan.requests_per_second!=null?" · "+fmt(plan.requests_per_second,6)+" RPS":"");
+}
+function currentPhase(row){
+  if(row.state==="failed")return "执行中断";
+  if(row.state==="finished")return "已完成";
+  if(row.external)return row.wave?"测量中":"预热中";
+  if(row.done===row.total)return "正在核验报告";
+  if(row.schedule==="waves")return row.wave?"测量第 "+row.wave+" / "+row.rounds+" 轮":"预热中";
+  if(row.started===row.total)return "全部已发出 · 等待剩余请求";
+  if(row.warmup_done<row.concurrency)return (row.started>row.concurrency?"测量中 · ":"")+"预热完成 "+row.warmup_done+" / "+row.concurrency;
+  return "测量中";
+}
 let configs={}, aliases={}, profiles={}, preview=null, running=false;
 function note(text,cls=""){$("note").className=cls;$("note").textContent=text}
 async function post(route,data={}){
@@ -36,7 +50,10 @@ function apply(raw){
   $("countMode").value=tok.body_only?"body":"auto";
   $("source").value=tok.simple?"simple":tok.alias?"@"+tok.alias:"repo";
   $("repo").value=tok.repo||"";$("alias").value="";
-  $("sizeMode").value=v.total_requests!=null?"total":"rounds";
+  $("schedule").value=v.schedule||"continuous";
+  $("rps").value=v.requests_per_second??1;
+  $("seed").value=v.seed??42;
+  $("sizeMode").value=v.total_requests!=null||$("schedule").value!=="waves"?"total":"rounds";
   $("total_requests").value=v.total_requests??v.concurrency*(1+v.rounds);
   $("rounds").value=v.rounds??Math.ceil(v.total_requests/v.concurrency)-1;
   $("force").value=v.force_max?"on":"off";
@@ -52,6 +69,9 @@ function config(){
   if(source!=="simple"&&$("countMode").value==="body")tokenizer.body_only=true;
   const size=$("sizeMode").value==="total"?"total_requests":"rounds";
   const load=Object.fromEntries([...keys,size].map(k=>[k,$(k).valueAsNumber/(["ratio","tolerance"].includes(k)?100:1)]));
+  load.schedule=$("schedule").value;
+  if(["steady","poisson"].includes(load.schedule))load.requests_per_second=$("rps").valueAsNumber;
+  if(load.schedule==="poisson")load.seed=$("seed").valueAsNumber;
   load.force_max=$("force").value==="on";
   const choice=$("auth").value;
   const auth=choice.startsWith("@")?{profile:choice.slice(1)}:{[choice]:true};
@@ -81,12 +101,22 @@ function update(e){
   $("roundField").hidden=byTotal;$("totalField").hidden=!byTotal;
   const v=config().load,n=byTotal?v.total_requests:v.concurrency*(1+v.rounds);
   const valid=Number.isInteger(n)&&Number.isInteger(v.concurrency)&&n>v.concurrency&&v.concurrency>0;
+  const waves=v.schedule==="waves",paced=["steady","poisson"].includes(v.schedule);
+  $("concurrencyLabel").textContent=paced?"并发上限":"目标并发";
+  $("groupsOption").textContent=waves?"按测量轮数":"按测量组数";
+  $("groupsLabel").textContent=waves?"测量轮数":"测量组数";
+  $("rateField").hidden=!paced;
+  $("seedField").hidden=v.schedule!=="poisson";
+  $("scheduleHint").textContent=waves?"每个线程使用独立前缀。等本轮全部结束，再同时发下一轮。":
+    (paced?"按目标速率安排请求，并发达到上限时排队，实际在途数可能低于上限。":"先填满并发，任一请求结束就补下一条。全部发出后，在途数自然下降。")+
+    "前 "+fmt(v.concurrency)+" 条预热同一前缀，测量按计划编号分组，组间无需等待。";
+  $("scheduleSummary").textContent=scheduleText(v)+" · "+fmt(v.concurrency)+" 并发";
   const tail=n%v.concurrency;
   if(valid&&byTotal)$("rounds").value=Math.ceil(n/v.concurrency)-1;
   if(valid&&!byTotal)$("total_requests").value=n;
   $("forceHint").hidden=!v.force_max;
   $("total").textContent=fmt(n);
-  $("mix").textContent=valid?fmt(v.concurrency)+" 条预热  +  "+fmt(n-v.concurrency)+" 条测量"+(tail?" · 末轮 "+tail+" 条":""):"总条数须大于并发数";
+  $("mix").textContent=valid?fmt(v.concurrency)+" 条预热  +  "+fmt(n-v.concurrency)+" 条测量"+(tail&&waves?" · 末轮 "+tail+" 条":""):"总条数须大于并发数";
   $("shared").textContent="约 "+fmt(Math.round(v.input_tokens*v.ratio))+" tokens";
   $("limit").textContent=fmt(n*v.max_output_tokens)+" tokens";
   $("band").textContent=fmt(v.ratio*100)+"% ± "+fmt(v.tolerance*100)+" pp";
@@ -192,8 +222,7 @@ function showSample(chart,index,ratio=null){
   }
   const value=row[chart.key];
   const digits=chart.key==="completed_qps"?4:2;
-  const phase=row.state==="failed"?"执行中断":row.state==="finished"?"已完成":
-    row.wave?"测量第 "+row.wave+" 轮":"预热";
+  const phase=currentPhase(row);
   $("sampleTime").textContent=row.clock+" · 已用 "+fmt(row.elapsed,1)+" 秒";
   $("sampleValue").textContent=chart.title+"　"+(Number.isFinite(value)?fmt(value,digits)+" "+chart.unit:"暂无有效样本");
   $("sampleDetail").textContent=chart.hint(row)+" · "+phase;
@@ -279,12 +308,13 @@ function display(s){
   if(running)$("setup").hidden=true;
   $("liveTitle").textContent=running?"压测进行中":s.state==="failed"?"执行中断":"压测完成";
   $("liveModel").textContent=s.external?"只读跟踪 · "+s.job_id:s.model+" · 任务 "+s.job_id.slice(0,8)+" · 输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens)+(s.force_max?" · 强制输出":" · 允许提前结束");
-  $("livePhase").textContent=running?(s.done===s.total?"正在核验报告":s.wave?"测量第 "+s.wave+" / "+s.rounds+" 轮":"预热中"):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");
+  if(!s.external)$("liveModel").textContent+=" · "+scheduleText(s);
+  $("livePhase").textContent=running?currentPhase(s):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");
   if(s.external){
     $("liveTitle").textContent=running?"跟踪已有压测":"已生成回执";
-    $("livePhase").textContent=running?(s.wave?"测量第 "+s.wave+" 轮":"预热"):"请打开报告核验";
+    $("livePhase").textContent=running?currentPhase(s):"请打开报告核验";
   }
-  $("liveCount").textContent="已完成 "+s.done+(s.total?" / "+s.total:"")+"　成功 "+(s.done-s.failed)+"　失败 "+s.failed;
+  $("liveCount").textContent=(s.external?"":"已发出 "+s.started+" / "+s.total+"　")+"已完成 "+s.done+(s.total?" / "+s.total:"")+"　成功 "+(s.done-s.failed)+"　失败 "+s.failed;
   $("track").hidden=!s.total;
   if(s.total)$("fill").style.width=100*s.done/s.total+"%";
   $("elapsed").textContent="已用 "+fmt(s.elapsed,1)+" 秒";
@@ -315,7 +345,7 @@ async function monitor(){
 }
 $("run").onclick=()=>busy(async()=>{
   if($("auth").value==="prompt"&&!$("key").value.trim())throw Error("请填写 API Key 或选择认证方式");
-  if(!confirm("即将向 "+preview.endpoint+" 发送 "+preview.total+" 条 "+preview.model+" 请求，可能产生费用。确认启动？"))return;
+  if(!confirm(scheduleText(preview.plan)+" · "+preview.plan.concurrency+" 并发，即将向 "+preview.endpoint+" 发送 "+preview.total+" 条 "+preview.model+" 请求，可能产生费用。确认启动？"))return;
   const payload={ticket:preview.ticket,key:$("key").value.trim()};
   preview=null;$("key").value="";
   try{await post("execute",payload)}

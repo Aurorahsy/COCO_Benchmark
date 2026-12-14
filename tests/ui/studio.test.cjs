@@ -31,7 +31,7 @@ function dashboard() {
     job_id: "A", state: "running", total: 100, done: i, failed: 0, elapsed: i,
     active: 2, peak: 3, concurrency: 4, firsts: i, ttft_ms: i * 10, ...extra,
   });
-  return { get, push, charts: get("readings").children.map(card => card.children.at(-1)) };
+  return { get, push, phase: ctx.currentPhase, charts: get("readings").children.map(card => card.children.at(-1)) };
 }
 
 test("hover uses the closest historical reading, including its own sample count", () => {
@@ -75,4 +75,15 @@ test("single sample, gaps, rolling window, keyboard navigation and task reset", 
   push(1, {job_id: "B"});
   assert.equal(get("sampleTip").hidden, true);
   assert.equal(ttft.attributes["aria-valuemax"], "1");
+});
+
+
+test("continuous mode reports overlapping warmups, then drain without a wave barrier", () => {
+  const {phase} = dashboard();
+  const current = {state: "running", schedule: "continuous", concurrency: 10, started: 18,
+    done: 8, warmup_done: 8, total: 40, wave: 1, rounds: 3};
+  assert.equal(phase(current), "测量中 · 预热完成 8 / 10");
+  assert.equal(phase({...current, warmup_done: 10}), "测量中");
+  assert.match(phase({...current, started: 40}), /全部已发出/);
+  assert.equal(phase({...current, schedule: "waves"}), "测量第 1 / 3 轮");
 });

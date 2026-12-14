@@ -83,8 +83,12 @@ function switchScope(useWindow){
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     const detail=el("details");
-    detail.append(el("summary",t.concurrency+" 线程 × "+steady.waves.length+" 轮　·　首轮预热"+(steady.warmup_ok?"成功":"失败")+"，下方整轮指标含预热。展开逐轮结果"));
-    for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" 轮　缓存达标 "+w.hits+"/"+(w.size??t.concurrency)+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
+    const mode=t.schedule||"waves", unit=mode==="waves"?"轮":"组";
+    const label={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"}[mode];
+    const pacing=t.requests_per_second?" · "+t.requests_per_second+" RPS":"";
+    detail.append(el("summary",label+pacing+" · 并发 "+t.concurrency+" · 测量 "+steady.waves.length+" "+unit+" · 预热"+(steady.warmup_ok?"成功":"失败")+"。下方整轮指标含预热。展开明细"));
+    if(mode!=="waves")detail.append(el("p","每 "+t.concurrency+" 条测量请求按计划编号归为一组，仅用于统计，各组可重叠。"));
+    for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" "+unit+"　缓存达标 "+w.hits+"/"+(w.size??t.concurrency)+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
     box.append(detail);
   }
   $("stats").replaceChildren();

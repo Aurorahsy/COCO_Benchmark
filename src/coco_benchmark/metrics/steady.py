@@ -1,9 +1,11 @@
 """Cache evidence and latency are independent gates. No averaging over waves."""
 
+import random
 from dataclasses import dataclass
 from fractions import Fraction
 
 from .sla import SlaThresholds, request_decision
+from .throughput import in_flight
 from .window import Observation
 
 
@@ -18,8 +20,21 @@ class SteadyPlan:
 
     total_requests: int | None = None
     force_max: bool = False
+    schedule: str = "continuous"
+    requests_per_second: float | None = None
+    seed: int = 42
 
     def __post_init__(self):
+        if self.schedule not in ("continuous", "waves", "steady", "poisson"):
+            raise ValueError("请选择持续并发、同步轮次、等间隔或泊松到达")
+        if type(self.seed) is not int or not 0 <= self.seed <= 2**32 - 1:
+            raise ValueError("seed must be an integer in [0, 4294967295]")
+        rate = self.requests_per_second
+        if self.paced:
+            if type(rate) not in (float, int) or not 0.000001 <= rate <= 1e9:
+                raise ValueError("按速率到达需要 0.000001 到 10⁹ 之间的 requests_per_second")
+        elif rate is not None:
+            raise ValueError("只有等间隔或泊松到达模式可设置 requests_per_second")
         if type(self.force_max) is not bool:
             raise ValueError("force_max must be boolean")
         if type(self.concurrency) is not int or self.concurrency < 1:
@@ -52,6 +67,25 @@ class SteadyPlan:
             raise ValueError("ratio must leave a shared prefix and a private suffix")
         if not self.matches(self.shared, self.input_tokens):
             raise ValueError("target ratio is unreachable at this length and tolerance")
+
+    @property
+    def paced(self):
+        return self.schedule in ("steady", "poisson")
+
+    def arrivals_ms(self):
+        """Seeded absolute offsets avoid drift when a slot is occupied."""
+        if not self.paced:
+            return None
+        rng = random.Random(self.seed)
+        offsets = [0]
+        elapsed = 0.0
+        for i in range(1, self.total):
+            if self.schedule == "poisson":
+                elapsed += rng.expovariate(self.requests_per_second)
+            else:
+                elapsed = i / self.requests_per_second
+            offsets.append(round(elapsed * 1000))
+        return offsets
 
     @property
     def shared(self):
@@ -89,12 +123,30 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
         raise ValueError("incomplete steady waves")
     waves = []
     previous = 0
+    if plan.schedule != "waves":
+        spans = [(r.started, r.terminal) for r in rows]
+        duration = max(r.terminal for r in rows) - min(r.started for r in rows)
+        rates = in_flight(spans, max(1, duration), percentiles=False)
+        if rates["peak_in_flight"] > plan.concurrency:
+            raise ValueError("steady concurrency exceeded")
+        offsets = plan.arrivals_ms()
+        if offsets is not None:
+            base = by_id["w000-lane000"].planned
+            for index, offset in enumerate(offsets):
+                group, lane = divmod(index, plan.concurrency)
+                row = by_id[f"w{group:03d}-lane{lane:03d}"]
+                if row.planned != base + offset * 1_000_000:
+                    raise ValueError("inconsistent arrival schedule")
     ratios = []
     for i in range(plan.rounds + 1):
         cohort = [by_id[f"w{i:03d}-lane{lane:03d}"] for lane in range(plan.wave_size(i))]
         if min(r.started for r in cohort) < previous:
-            raise ValueError("steady waves overlap")
-        previous = max(r.terminal for r in cohort)
+            raise ValueError("request started before its warmup or wave barrier")
+        if plan.schedule == "waves":
+            previous = max(r.terminal for r in cohort)
+        elif i == 0:
+            # All workers draw distinct branches from the same warmed prefix.
+            previous = min(r.terminal for r in cohort)
         if i == 0:
             warmed = all(r.summary.success for r in cohort)
             continue

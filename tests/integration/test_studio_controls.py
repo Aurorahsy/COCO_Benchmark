@@ -52,6 +52,7 @@ def test_templates_and_overrides(tmp_path, monkeypatch, capsys):
     assert raw["load"] == {
         "concurrency": 2,
         "total_requests": 7,
+        "schedule": "continuous",
         "max_output_tokens": 12,
         "input_tokens": 512,
         "force_max": True,

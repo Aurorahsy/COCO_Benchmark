@@ -1,4 +1,4 @@
-"""Barriered closed-loop replay. Each lane owns a thread, loop and HTTP session."""
+"""A thread and HTTP session per slot, with a shared queue or optional barriers."""
 
 import asyncio
 from contextlib import ExitStack
@@ -60,12 +60,81 @@ class WaveScheduler:
             yield batch, size
 
     def preflight(self):
-        self.peak = max(size for _, size in self.batches())
+        if self.plan.schedule == "waves":
+            self.peak = max(size for _, size in self.batches())
+            return
+        # Completions can interleave arbitrarily. Bound any possible active set.
+        self.initial = {}
+        self.sizes = []
+        self.prepared = 0
+        for index in range(self.plan.total):
+            request = self.compile_one(index)
+            self.sizes.append(len(request.encoded_body))
+            if index < self.plan.concurrency:
+                self.prepared += self.sizes[index]
+                if self.prepared > self.limits.prepared_bytes:
+                    raise ValueError("initial requests exceed replay byte limit")
+                self.initial[index] = request
+        if sum(sorted(self.sizes, reverse=True)[: self.plan.concurrency]) > min(
+            self.limits.prepared_bytes, self.limits.in_flight_bytes
+        ):
+            raise ValueError("concurrent requests exceed replay byte limit")
+
+    async def _refill(self, lanes, send):
+        # Only the owner loop advances this iterator. Fast workers can consume all
+        # remaining work even when another worker is still on its first request.
+        pending = iter(range(self.plan.total))
+        offsets = self.plan.arrivals_ms()
+        origin = perf_counter_ns()
+        active_bytes = peak_bytes = 0
+        prepared_bytes = peak_prepared = self.prepared
+
+        async def worker(lane):
+            nonlocal active_bytes, peak_bytes, prepared_bytes, peak_prepared
+            for index in pending:
+                eligible = (
+                    perf_counter_ns() if offsets is None else origin + offsets[index] * 1_000_000
+                )
+                request = self.initial.pop(index, None)
+                if request is None:
+                    request = self.compile_one(index)
+                    prepared_bytes += self.sizes[index]
+                    peak_prepared = max(peak_prepared, prepared_bytes)
+                size = len(request.encoded_body)
+                if size != self.sizes[index]:
+                    raise ValueError("encoded request size changed after preflight")
+                while (remaining := eligible - perf_counter_ns()) > 0:
+                    await asyncio.sleep(remaining / 1e9)
+                dispatch = Dispatch(eligible, perf_counter_ns(), len(self.initial), 0)
+                prepared_bytes -= size
+                active_bytes += size
+                peak_bytes = max(peak_bytes, active_bytes)
+                try:
+                    await lane.submit(send(index, request, dispatch, lane.adapter))
+                finally:
+                    active_bytes -= size
+                    del request
+
+        workers = [asyncio.create_task(worker(lane)) for lane in lanes]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+        return {
+            "threads": len(lanes),
+            "schedule": self.plan.schedule,
+            "peak_in_flight_bytes": peak_bytes,
+            "peak_prepared_bytes": peak_prepared,
+        }
 
     async def run(self, start, send):
         with ExitStack() as stack:
             lanes = [stack.enter_context(Lane(self.factory)) for _ in range(self.plan.concurrency)]
             await asyncio.gather(*(lane.submit(lane.connect()) for lane in lanes))
+            if self.plan.schedule != "waves":
+                return await self._refill(lanes, send)
             for batch, _ in self.batches():
                 release = perf_counter_ns()
                 pending = []

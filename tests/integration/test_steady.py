@@ -122,7 +122,7 @@ def test_repo_selection_and_cache(tmp_path, monkeypatch):
 def test_thread_barriers_cache_and_tools(tmp_path, rates, decision):
     raw = presets()["tools"]
     raw["tokenizer"] = {"simple": True}
-    raw["load"].update(rounds=2, input_tokens=512)
+    raw["load"].update(rounds=2, input_tokens=512, schedule="waves")
     exp = prepare(raw, tmp_path)
     specs = build_waves(exp.plan, exp.tokenizer, exp.context)
     ids = []

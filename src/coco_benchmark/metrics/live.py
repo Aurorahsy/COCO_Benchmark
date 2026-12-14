@@ -16,7 +16,7 @@ class LiveMetrics:
         self.lock = Lock()
         self.origin = self.end = None
         self.active = {}
-        self.peak = self.wave = self.done = self.failed = 0
+        self.peak = self.wave = self.done = self.failed = self.warmup_done = 0
         self.ttft_sum = self.tpot_sum = self.output = 0
         self.firsts = self.decodes = self.usage = 0
 
@@ -45,6 +45,7 @@ class LiveMetrics:
             elif summary is not None:
                 self.active.pop(index, None)
                 self.done += 1
+                self.warmup_done += index < self.plan.concurrency
                 self.end = max(self.end or 0, now)
                 if not summary.success:
                     self.failed += 1
@@ -72,6 +73,10 @@ class LiveMetrics:
                 "total": self.plan.total,
                 "done": self.done,
                 "failed": self.failed,
+                "schedule": self.plan.schedule,
+                "requests_per_second": self.plan.requests_per_second,
+                "started": self.done + len(self.active),
+                "warmup_done": self.warmup_done,
                 "wave": self.wave,
                 "rounds": self.plan.rounds,
                 "elapsed": elapsed,
@@ -90,6 +95,14 @@ class LiveMetrics:
     def print_progress(self):
         s = self.snapshot()
         phase = f"测量 {s['wave']}/{s['rounds']}" if s["wave"] else "预热"
+
+        if self.plan.schedule != "waves":
+            name = {"continuous": "持续并发", "steady": "等间隔", "poisson": "泊松"}[
+                self.plan.schedule
+            ]
+            phase = f"{name} 已发 {s['started']} 预热完成 {s['warmup_done']}/{s['concurrency']}"
+            if s["started"] == s["total"] and s["active"]:
+                phase += " 排空中"
 
         def metric(k):
             return "—" if s[k] is None else f"{s[k]:.2f}"

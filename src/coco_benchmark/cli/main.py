@@ -77,7 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     url = keys.add_mutually_exclusive_group()
     url.add_argument("--endpoint")
     url.add_argument("--api-url")
-    steady = subparsers.add_parser("steady", help="preview or run synchronized cache workloads")
+    steady = subparsers.add_parser(
+        "steady", help="preview or run continuous, paced or synchronized cache workloads"
+    )
     steady.add_argument("preset", nargs="?")
     steady.add_argument("--config", type=Path)
     steady.add_argument("--model")
@@ -86,10 +88,17 @@ def build_parser() -> argparse.ArgumentParser:
     steady.add_argument("--key-profile", help="named OS credential")
     steady.add_argument("--save-template", metavar="NAME", help="save a reusable local plan")
     steady.add_argument("--concurrency", type=int)
+    steady.add_argument(
+        "--schedule",
+        choices=("continuous", "waves", "steady", "poisson"),
+        help="refill each free slot (default), synchronize waves, or pace arrivals",
+    )
+    steady.add_argument("--rps", type=float, help="target requests/s for steady or poisson")
+    steady.add_argument("--seed", type=int, help="Poisson arrival seed (default 42)")
     steady.add_argument("--max-output-tokens", type=int)
     size = steady.add_mutually_exclusive_group()
     size.add_argument("--total-requests", type=int, help="total including one warm-up per lane")
-    size.add_argument("--rounds", type=int, help="complete measurement waves")
+    size.add_argument("--rounds", type=int, help="measurement groups of concurrency requests")
     steady.add_argument(
         "--force-max",
         action=argparse.BooleanOptionalAction,

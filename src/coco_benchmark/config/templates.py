@@ -67,8 +67,11 @@ def portable(raw):
             "ratio",
             "tolerance",
             "force_max",
+            "schedule",
         )
     }
+    if plan.paced:
+        cfg["load"].update(requests_per_second=plan.requests_per_second, seed=plan.seed)
     if plan.total_requests is not None:
         cfg["load"]["total_requests"] = plan.total
     else:

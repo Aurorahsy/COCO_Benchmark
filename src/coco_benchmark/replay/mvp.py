@@ -368,7 +368,9 @@ class MvpRunner:
                 endpoint=self._target.endpoint,
                 model=self._target.model,
                 replay={
-                    "mode": "threaded_waves" if self._steady else "open_loop_trace",
+                    "mode": f"threaded_{self._steady.schedule}"
+                    if self._steady
+                    else "open_loop_trace",
                     **({"steady": to_primitive(self._steady)} if self._steady else {}),
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,

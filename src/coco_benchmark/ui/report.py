@@ -94,6 +94,8 @@ def report_data(path: Path) -> dict:
     if "steady" in trace["sla"]:
         plan = receipt["input_contract"]["replay"]["steady"]
         trace["cache_target"] = {k: plan[k] for k in ("ratio", "tolerance", "concurrency")}
+        trace["cache_target"]["schedule"] = plan.get("schedule", "waves")
+        trace["cache_target"]["requests_per_second"] = plan.get("requests_per_second")
     trace["duration_ms"] = report["time_window"]["duration_ms"]
     checks = trace["sla"]["window_checks"].values()
     trace["decision"] = (

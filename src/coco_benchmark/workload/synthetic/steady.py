@@ -1,4 +1,4 @@
-"""One cold anchor per lane. Every continuation diverges at the same token."""
+"""Exact token divergence for a shared queue or independent synchronized lanes."""
 
 from itertools import product
 from secrets import token_hex
@@ -53,17 +53,23 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
         "Book",
         "Apple",
     ]
+
     # Try more candidate tokens for larger plans. Verify every full prompt below.
-    words.extend("".join(pair) for pair in product(ascii_lowercase, repeat=2))
-    if plan.rounds >= len(words):
-        words.extend("".join(pair) for pair in product(ascii_lowercase, repeat=3))
-    for lane in range(plan.concurrency):
+    def markers():
+        yield from words
+        for width in (2, 3):
+            yield from map("".join, product(ascii_lowercase, repeat=width))
+        # Complete the 20,000-request range even for the simple tokenizer.
+        yield from ("z" + "".join(chars) for chars in product(ascii_lowercase, repeat=3))
+
+    pooled = plan.schedule != "waves"
+    for lane in range(1 if pooled else plan.concurrency):
         context = shared_context(f"{namespace}-{lane}", plan.shared, 0, tokenizer)
         prefix = None
         branches = set()
-        wave = 0
-        last_wave = (plan.total - 1 - lane) // plan.concurrency
-        for marker in words:
+        needed = plan.total if pooled else (plan.total - 1 - lane) // plan.concurrency + 1
+        built = 0
+        for marker in markers():
             # Use a distinct first suffix token even relative to earlier measured requests.
             # Some templates merge spaces or split numbers. Reject collisions before sending.
             probe = tokenizer.token_ids(
@@ -75,23 +81,24 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
             messages, actual = _fit_question(question, plan.input_tokens, 0, tokenizer)
             ids = tokenizer.token_ids(messages, ())
             head = tuple(ids[: plan.shared])
-            if not wave:
+            if not built:
                 prefix = head
                 if head in prefixes:
                     raise ValueError("tokenizer cannot distinguish lane prefixes")
                 prefixes.add(head)
             if len(ids) != actual or prefix != head or ids[plan.shared] in branches:
                 raise ValueError(
-                    f"lane {lane}, wave {wave}: tokenizer cannot realize exact "
+                    f"prefix {lane}, request {built}: tokenizer cannot realize exact "
                     "prefix divergence; reduce rounds or change tokenizer"
                 )
             branches.add(ids[plan.shared])
             delta = actual - tokenizer.base.count_request(messages, ()) if tools or history else 0
+            wave, slot = divmod(built, plan.concurrency) if pooled else (built, lane)
             specs.append(
                 parse_request_spec(
                     {
-                        "request_id": f"w{wave:03d}-lane{lane:03d}",
-                        "chain_id": f"lane{lane:03d}",
+                        "request_id": f"w{wave:03d}-lane{slot:03d}",
+                        "chain_id": "shared" if pooled else f"lane{lane:03d}",
                         "messages": history + messages,
                         "tools": tools,
                         "workload_tags": {
@@ -104,9 +111,9 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
                     }
                 )
             )
-            wave += 1
-            if wave > last_wave:
+            built += 1
+            if built == needed:
                 break
-        if wave <= last_wave:
-            raise ValueError(f"only {wave - 1} distinct rounds available; reduce rounds")
+        if built != needed:
+            raise ValueError(f"当前词表仅找到 {built} 个不同的分支，请减少请求数量或使用同步轮次")
     return sorted(specs, key=lambda r: r.request_id)
