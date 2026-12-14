@@ -9,9 +9,21 @@ from uuid import uuid4
 
 import yaml
 
-from coco_benchmark.config.profiles import get_key, profiles, save_key, target_url, valid_key
+from coco_benchmark.config.profiles import (
+    credential_catalog,
+    get_key,
+    profiles,
+    save_key,
+    target_url,
+    valid_key,
+)
 from coco_benchmark.config.steady import aliases, prepare, presets, save_alias
-from coco_benchmark.config.templates import import_yaml, portable, save_template
+from coco_benchmark.config.templates import (
+    import_yaml,
+    is_builtin,
+    portable,
+    save_template,
+)
 from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.steady import build_waves, execute
 
@@ -90,15 +102,25 @@ class Studio:
         if not isinstance(body, dict):
             raise TypeError("invalid request")
         if route == "/options":
-            return {"presets": presets(), "aliases": aliases(), "profiles": profiles()}
+            items = presets()
+            catalog = credential_catalog()
+            return {
+                "presets": items,
+                "saved": [name for name in items if not is_builtin(name)],
+                "aliases": aliases(),
+                "profiles": {name: info["endpoint"] for name, info in catalog.items()},
+                "owners": {name: info["owner"] for name, info in catalog.items()},
+            }
         if self.job and self.job["state"] == "running":
             raise ValueError("已有压测正在进行，请等待完成")
         if route == "/import":
             return import_yaml(body["yaml"])
         if route == "/template":
+            if "key" in body:
+                raise ValueError("请使用属主密钥单独保存 API Key")
             return save_template(body["name"], body["config"])
         if route == "/key":
-            save_key(body["name"], target_url(body["target"]), body["key"])
+            save_key(body["name"], target_url(body["target"]), body["key"], owner=body.get("owner"))
             return profiles()
         if route == "/alias":
             return save_alias(body["name"], body["repo"])

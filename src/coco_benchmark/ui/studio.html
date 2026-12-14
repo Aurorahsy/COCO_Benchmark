@@ -23,7 +23,10 @@ b.step{display:inline-grid;place-items:center;width:26px;height:26px;margin-righ
 #new,#importBtn,#saveKey{color:var(--blue)}
 button#savePlan{background:#eef2ff;color:var(--blue);border-color:#d7deff}
 dialog{width:min(440px,94%);padding:24px}
-dialog input{width:100%;margin:14px 0}
+#naming input{width:100%;margin:6px 0 14px}
+#naming h2{margin-bottom:16px}
+#naming label{font-weight:600}
+#authHint{line-height:1.6}
 dialog .tools{justify-content:flex-end;margin-top:16px}
 #live{margin-top:24px}
 #live .line,#live .tools{flex-wrap:wrap}
@@ -82,7 +85,7 @@ main{padding-bottom:36px}
 <div id="setup" hidden><div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">按请求校验 KV Cache 命中率和延迟，实时跟踪在途并发。</div></div>
 </div>
 <section class="card templateBar"><label for="preset">已有模板</label><select id="preset" aria-label="配置预设"></select>
-<button id="new">＋ 新建</button><button id="importBtn">导入 YAML</button><input hidden id="upload" type="file" accept=".yaml,.yml,.json">
+<button id="refreshOptions" title="刷新模板、常用密钥和词表别名">刷新列表</button><button id="new">＋ 新建</button><button id="importBtn">导入 YAML</button><input hidden id="upload" type="file" accept=".yaml,.yml,.json">
 <button id="savePlan">另存为模板</button></section>
 <div class="grid"><div id="form">
 <section class="card"><h2><b class="step">1</b>推理服务</h2>
@@ -91,7 +94,7 @@ main{padding-bottom:36px}
 <label>API 端点<input id="endpoint" type="url" spellcheck="false" required></label>
 <label>模型名称<input id="model" spellcheck="false" required></label>
 <label>认证方式<select id="auth"></select></label>
-<div class="full" id="keyArea"><label for="key">API Key</label><div class="keyRow"><input type="password" id="key" autocomplete="off" placeholder="默认仅本次使用"><button id="saveKey">保存为常用密钥</button></div></div>
+<div class="full" id="keyArea"><label for="key">API Key</label><div class="keyRow"><input type="password" id="key" autocomplete="off" placeholder="默认仅本次使用"><button id="saveKey">保存为属主密钥</button></div></div>
 <small class="full" id="authHint"></small>
 </div></section>
 <section class="card"><h2><b class="step">2</b>Tokenizer</h2><div class="fields">
@@ -135,4 +138,8 @@ main{padding-bottom:36px}
 <button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>
 <div id="note" role="status"></div>
 </aside></div></div></main>
-<dialog id="naming"><form method="dialog"><h2 id="dialogTitle"></h2><input id="saveName" aria-label="名称" required maxlength="48" placeholder="输入名称"><small id="dialogHint"></small><div class="tools"><button value="cancel" formnovalidate>取消</button><button class="primary" value="save">确认保存</button></div></form></dialog><script>/*JS*/</script></body></html>
+<dialog id="naming"><form method="dialog"><h2 id="dialogTitle"></h2>
+<div id="ownerRow" hidden><label for="saveOwner">密钥属主</label><input id="saveOwner" autocomplete="off" maxlength="48" list="ownerList" placeholder="输入或选择属主，例如张三"><datalist id="ownerList"></datalist></div>
+<label for="saveName" id="saveNameLabel">模板名称</label>
+<input id="saveName" autocomplete="off" required maxlength="48" placeholder="输入名称"><small id="dialogHint"></small>
+<div class="tools"><button type="button" id="cancelName">取消</button><button type="submit" class="primary" value="save">确认保存</button></div></form></dialog><script>/*JS*/</script></body></html>

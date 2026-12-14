@@ -75,9 +75,9 @@ coco-benchmark studio
 
 1. 选择「已有模板」，或点击「新建」「导入 YAML」。第一次离线试用可选「离线演练」并点击「校验并预览」。需要真实模板时先按[安装指南](#安装)装好分词依赖。
 2. 填写标准服务地址或完整 POST 地址、模型名。默认地址为[硅基流动](https://docs.siliconflow.cn/docs/api/chat-completions-post)的 `https://api.siliconflow.cn/v1`。模型名是可编辑示例，请按账户可用模型修改并匹配词表。
-3. 选择临时输入、常用密钥或匿名访问。要复用 API Key，填写后点击「保存为常用密钥」并命名。切换地址会清空临时密钥并要求重新选择认证。未主动保存的 Key 仅在启动时发送到本机后端。
+3. 在「认证方式」选择临时输入、属主密钥或匿名访问。首次填写 API Key 后点击「保存为属主密钥」，输入属主名和可选的密钥名。以后直接在下拉框按属主选择。切换密钥保留模型、Tokenizer 和负载参数，切换词表或同一端点的模板也保留当前认证。修改端点会清空临时密钥并要求重新选择认证。
 4. 填写 Hugging Face 仓库首页链接或 `组织/模型`，也支持相同下载协议的 HTTPS 仓库。填写别名并保存后，下次可在「词表来源」直接选用。别名文件为启动目录下的 `.private/tokenizers.yaml`。
-5. 选择请求调度、目标并发、总条数或测量组数、输入长度、输出上限与策略、缓存目标和容差。要持续保持 10 个请求在途，选「持续并发 · 完成即补位」，将目标并发设为 10，总条数设为 40 或更多。右侧显示调度模式、预热、测量和总输出预算。带工具时可选「工具调用」预设，编辑工具定义和历史 JSON。点击「另存为模板」可保留整套配置。
+5. 选择请求调度、目标并发、总条数或测量组数、输入长度、输出上限与策略、缓存目标和容差。要持续保持 10 个请求在途，选「持续并发 · 完成即补位」，将目标并发设为 10，总条数设为 40 或更多。右侧显示调度模式、预热、测量和总输出预算。带工具时可选「工具调用」预设，编辑工具定义和历史 JSON。点击「另存为模板」可保存负载、端点、模型、词表与工具历史。认证方式独立选择。
 6. 「校验并预览」会按完整模板逐条验证输入与前缀，远程仓库可能下载分词文件。预览不发推理请求，可下载 YAML 供 CLI 使用。核对目标、模型、请求量和预算后点击「开始压测」并确认。**启动会实际调用服务，可能计费。**
 
 ### 刷新和查看运行进度
@@ -141,7 +141,9 @@ coco-benchmark steady smoke --concurrency 10 --total-requests 40 --schedule wave
 
 ### 保存并复用模板与密钥
 
-Web 和 CLI 在同一启动目录下共享模板、词表别名和常用密钥名称。以下示例先保存配置，再进行预览，不发送推理请求。
+Web 和 CLI 在同一启动目录下共享模板、词表别名与属主密钥。顶部「我的模板」只列本机保存的压测方案。「认证方式」按属主列密钥。「词表来源」列 Tokenizer 别名。点击「刷新列表」可读取其他窗口或 CLI 新保存的项目，并保留表单编辑。
+
+以下示例先保存配置，再进行预览，不发送推理请求。
 
 ```bash
 coco-benchmark steady smoke --concurrency 2 --total-requests 7 --max-output-tokens 32 --force-max --save-template quick7
@@ -154,13 +156,18 @@ coco-benchmark presets --import quick7.yaml --name imported7
 `--save-template` 单独使用只保存配置。自定义模板写入 `.private/templates/`，不会覆盖同名模板。导入或分享前请检查工具与历史内容。共享模板支持仓库、别名或开发词表，不读取本地路径、环境变量或密钥文件。高级配置可直接用 `steady --config`。
 
 ```bash
-coco-benchmark keys save qa --endpoint https://api.siliconflow.cn/v1
-coco-benchmark keys list
-coco-benchmark steady silicon --key-profile qa --save-template qa-silicon
-coco-benchmark steady qa-silicon
+coco-benchmark keys save team-a --owner 张三 --endpoint https://api.siliconflow.cn/v1
+coco-benchmark keys list --owner 张三
+coco-benchmark steady silicon --save-template shared
+coco-benchmark steady shared --key-owner 张三
+coco-benchmark steady shared --key-profile team-a
 ```
 
-保存时在终端隐藏输入密钥。自定义完整 POST 地址可用 `keys save qa --api-url URL`。删除用 `coco-benchmark keys remove qa`，引用该名称的模板需要重新配置。Key 仅写入 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。系统凭据库不可用时请输入临时密钥。元数据目录 `.private/keys/` 仅保存随机标识和绑定地址，模板只存名称。切换到不同的最终 POST 地址会拒绝复用密钥。
+保存时在终端隐藏输入密钥。每个属主可保存多把密钥，密钥名称在同一启动目录下唯一。Web 留空密钥名称时使用属主名。CLI 省略 `--owner` 或读取没有属主字段的旧密钥时，以密钥名称为属主。只有该属主在当前端点恰好有一把可用密钥时才可用 `--key-owner`，多把时用 `--key-profile` 指定。自定义完整 POST 地址可用 `keys save team-b --owner 张三 --api-url URL`。删除用 `coco-benchmark keys remove team-a`。
+
+API Key 仅写入 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。系统凭据库不可用时请输入临时密钥。元数据目录 `.private/keys/` 只记录密钥名称、属主、随机标识和最终 POST 地址。其他地址的密钥不可用。属主用于分组，不提供系统账号隔离。
+
+命名模板不保存认证信息。使用旧模板时会忽略其中的属主或密钥引用，保留原文件。Web 导入 YAML 时独立选择认证。预览后下载的 CLI 配置单可带本次选择的密钥名称，直接使用 `steady --config` 时按配置单执行。
 
 ### 正式运行
 
@@ -203,7 +210,7 @@ load:
 - 将整个 tokenizer 段替换为 `tokenizer: {path: ./models/qwen}` 可离线加载目录，或使用 `tokenizer: {alias: qwen7b}`。只有 tokenizer.json 时可用 `tokenizer: {path: ./tokenizer.json, body_only: true}`，仅统计单条正文，缺少模板开销，禁用工具历史。路径相对 YAML 所在目录解析，支持绝对路径。
 - `load.total_requests` 含与并发数相同的预热条数，须大于并发数。2 线程共 7 条为 2 条预热、5 条测量。也可改为 `rounds: 3`，表示测量 3 × 并发数条。除同步轮次外，每组仅用于统计，组间可以重叠。最多 128 线程、999 个测量组、20,000 条请求，计划输入总量不超过 16,777,216 tokens。
 - `load.force_max` 默认关闭，允许提前结束。开启后发送 `ignore_eos: true`，需服务端支持，可能增加费用。每条请求含预热均核对 `completion_tokens`，不等于上限则失败，缺用量记未知，不自动降级或补发。
-- 认证五选一，支持 `{profile: qa}`、`{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
+- 认证六选一，支持 `{owner: 张三}`、`{profile: team-a}`、`{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
 - 工具上下文可参考 [tools.yaml](src/coco_benchmark/config/presets/tools.yaml)。`context.tools` 和 `context.history` 一起参与模板计数。历史调用保留函数名、JSON 参数和关联 ID。工具结果用字符串传入。工作台只回放历史，不执行工具。旧渐进链同样支持 `dataset.assets.history`。
 
 ### 缺少聊天模板怎么办

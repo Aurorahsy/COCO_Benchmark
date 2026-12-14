@@ -234,3 +234,94 @@ def test_follow_partial_and_complete(tmp_path):
     state = watch.status()
     assert state["active"] == 0 and state["done"] == state["failed"] == 1
     assert watch.status()["done"] == 1
+
+
+def test_independent_owners_and_workloads(tmp_path, monkeypatch):
+    vault = Vault()
+    monkeypatch.setattr(profiles, "_backend", lambda: vault)
+    app = Studio(tmp_path, [])
+    raw = presets()["smoke"]
+    url = profiles.target_url(raw)
+    for key, owner in [("primary", "张三"), ("backup", "李四")]:
+        app.post(
+            "/key",
+            {
+                "name": key,
+                "owner": owner,
+                "target": {"endpoint": raw["endpoint"]},
+                "key": "test-" + key,
+            },
+        )
+    raw["auth"] = {"profile": "primary"}
+    app.post("/template", {"name": "shared", "config": raw})
+    template = tmp_path / ".private/templates/shared.yaml"
+    assert "auth" not in yaml.safe_load(template.read_text())
+    assert "primary" not in template.read_text() and "张三" not in template.read_text()
+    app = Studio(tmp_path, [])
+    options = app.post("/options", {})
+    assert options["saved"] == ["shared"]
+    assert options["owners"] == {"primary": "张三", "backup": "李四"}
+    assert options["profiles"] == {"primary": url, "backup": url}
+    assert "test-primary" not in json.dumps(options)
+    assert all("test-primary" not in p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    shared = options["presets"]["shared"]
+    assert shared["auth"] == {"prompt": True}
+    for key, owner in options["owners"].items():
+        for model in ("model-1", "model-2"):
+            config = {**shared, "auth": {"owner": owner}, "model": model}
+            exp = prepare(config, tmp_path)
+            assert exp.auth == {"profile": key}
+            assert profiles.get_key(exp.auth["profile"], url) == "test-" + key
+            assert app.post("/preview", config)["model"] == model
+    with pytest.raises(ValueError, match="当前 API"):
+        prepare({**shared, "endpoint": "https://different.invalid", "auth": {"owner": "张三"}})
+    with pytest.raises(ValueError, match="单独保存"):
+        app.post("/template", {"name": "wrong", "config": raw, "key": "test"})
+
+
+def test_legacy_keys_and_templates(tmp_path, monkeypatch):
+    vault = Vault()
+    monkeypatch.setattr(profiles, "_backend", lambda: vault)
+    raw = presets()["smoke"]
+    url = profiles.target_url(raw)
+    profiles.save_key("legacy", url, "test-only")
+    path = tmp_path / ".private/keys/legacy.json"
+    old = json.loads(path.read_text())
+    del old["owner"]
+    path.write_text(json.dumps(old))
+    (path.parent / "corrupt.json").write_text("{")
+    folder = tmp_path / ".private/templates"
+    folder.mkdir()
+    old_template = folder / "old.yaml"
+    text = yaml.safe_dump({**raw, "auth": {"profile": "legacy"}})
+    old_template.write_text(text)
+    opts = Studio(tmp_path, []).post("/options", {})
+    assert opts["owners"] == {"legacy": "legacy"}
+    assert opts["presets"]["old"]["auth"] == {"prompt": True}
+    assert old_template.read_text() == text
+    assert profiles.profile_for_owner("legacy", url) == "legacy"
+    assert profiles.get_key("legacy", url) == "test-only"
+
+
+def test_cli_owner_selection_and_ambiguity(tmp_path, monkeypatch, capsys):
+    vault = Vault()
+    monkeypatch.setattr(profiles, "_backend", lambda: vault)
+    monkeypatch.setattr("coco_benchmark.steady.resolve_api_key", lambda **kw: "test-only")
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["coco-benchmark", *args])
+        assert main() == 0
+        return capsys.readouterr().out
+
+    raw = presets()["smoke"]
+    run("keys", "save", "teamA", "--owner", "qa", "--endpoint", raw["endpoint"])
+    run("keys", "save", "other", "--owner", "dev", "--endpoint", raw["endpoint"])
+    listed = run("keys", "list", "--owner", "qa")
+    assert "teamA" in listed and "other" not in listed and "test-only" not in listed
+    run("steady", "smoke", "--key-owner", "qa", "--save-template", "routine")
+    assert presets()["routine"]["auth"] == {"prompt": True}
+    run("steady", "routine", "--key-owner", "qa")
+    run("keys", "save", "teamB", "--owner", "qa", "--endpoint", raw["endpoint"])
+    with pytest.raises(ValueError, match="多个"):
+        prepare({**raw, "auth": {"owner": "qa"}}, tmp_path)
+    run("steady", "routine", "--key-profile", "teamB")

@@ -13,7 +13,13 @@ import httpx
 import yaml
 
 from coco_benchmark.config.connection import resolve_api_key
-from coco_benchmark.config.profiles import get_key, profiles, remove_key, save_key, target_url
+from coco_benchmark.config.profiles import (
+    credential_catalog,
+    get_key,
+    remove_key,
+    save_key,
+    target_url,
+)
 from coco_benchmark.config.steady import Experiment, prepare, presets
 from coco_benchmark.config.templates import import_yaml, save_template
 from coco_benchmark.domain.request import RequestProfile, SamplingIntent
@@ -77,18 +83,21 @@ async def _run_progress(exp, specs, key):
 def cli(args):
     if args.command == "keys":
         if args.action == "list":
-            for name, url in profiles().items():
-                print(name, url)
+            for name, info in credential_catalog().items():
+                if args.owner is None or args.owner == info["owner"]:
+                    print(name, "属主", info["owner"], info["endpoint"])
             return 0
         if not args.name:
             raise ValueError("请指定密钥名称")
         if args.action == "remove":
+            if args.owner is not None:
+                raise ValueError("keys remove 请仅指定密钥名称")
             remove_key(args.name)
         else:
             url = target_url(
                 {"api_url": args.api_url} if args.api_url else {"endpoint": args.endpoint}
             )
-            save_key(args.name, url, resolve_api_key(prompt=True))
+            save_key(args.name, url, resolve_api_key(prompt=True), owner=args.owner)
         print(args.action, args.name)
         return 0
     available = presets()
@@ -150,6 +159,8 @@ def cli(args):
         value = getattr(args, field)
         if value is not None:
             load[field] = value
+    if args.key_owner:
+        raw["auth"] = {"owner": args.key_owner}
     if args.key_profile:
         raw["auth"] = {"profile": args.key_profile}
     if args.save_template:

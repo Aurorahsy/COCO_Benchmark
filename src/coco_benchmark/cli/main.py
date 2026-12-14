@@ -74,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     keys = subparsers.add_parser("keys", help="manage endpoint-bound OS credentials")
     keys.add_argument("action", choices=("list", "save", "remove"), nargs="?", default="list")
     keys.add_argument("name", nargs="?")
+    keys.add_argument("--owner", help="credential owner for save, or filter for list")
     url = keys.add_mutually_exclusive_group()
     url.add_argument("--endpoint")
     url.add_argument("--api-url")
@@ -85,7 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     steady.add_argument("--model")
     steady.add_argument("--endpoint")
     steady.add_argument("--alias", help="saved tokenizer alias")
-    steady.add_argument("--key-profile", help="named OS credential")
+    credentials = steady.add_mutually_exclusive_group()
+    credentials.add_argument("--key-profile", help="named OS credential")
+    credentials.add_argument("--key-owner", help="use this owner's single key for the endpoint")
     steady.add_argument("--save-template", metavar="NAME", help="save a reusable local plan")
     steady.add_argument("--concurrency", type=int)
     steady.add_argument(

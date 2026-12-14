@@ -336,6 +336,8 @@ coco-benchmark report results/window-demo
 
 ### 交互式压测与稳态 CLI
 
+认证按属主独立保存。Web 选择「保存为属主密钥」，CLI 使用 `coco-benchmark keys save team-a --owner 张三 --endpoint https://api.siliconflow.cn/v1`。在同一端点下，可为任意模型和词表选用这把密钥。命名模板不携带属主或密钥引用。参见[保存并复用模板与密钥](../README.md#保存并复用模板与密钥)。
+
 运行 `coco-benchmark studio` 打开配置与执行工作台，或运行 `coco-benchmark presets` 搜索配置单。参见 [Web 工作台](../README.md#web-工作台) 和 [CLI 快速指南](../README.md#cli-快速指南)。
 
 `coco-benchmark steady smoke --concurrency 10 --total-requests 40` 默认预览持续并发。按 [请求调度](../README.md#请求调度) 选择等间隔、泊松到达或旧版同步轮次。使用 `--execute` 才会发压。

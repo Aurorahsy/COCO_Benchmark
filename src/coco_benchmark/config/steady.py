@@ -15,7 +15,7 @@ from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.workload.tokenization import HuggingFaceTokenizer, SimpleTokenizer
 
 from .connection import normalize_endpoint
-from .profiles import TEMPLATE_DIR, check_profile, validate_name
+from .profiles import TEMPLATE_DIR, check_profile, profile_for_owner, validate_name
 
 SILICON = "https://api.siliconflow.cn/v1"
 HUB = "https://huggingface.co"
@@ -46,6 +46,9 @@ def presets(query=""):
             # A damaged local file must not hide the other presets.
             continue
         raw["description"] = name
+        # Do not silently reuse credentials referenced by older saved workloads.
+        if "profile" in raw["auth"] or "owner" in raw["auth"]:
+            raw["auth"] = {"prompt": True}
         if name not in items and query.casefold() in (name + " " + raw["model"]).casefold():
             items[name] = raw
     return items
@@ -259,11 +262,14 @@ def prepare(raw, base=Path(".")):
     if (
         not isinstance(auth, dict)
         or len(auth) != 1
-        or set(auth) - {"env", "file", "prompt", "disabled", "profile"}
+        or set(auth) - {"env", "file", "prompt", "disabled", "profile", "owner"}
     ):
-        raise ValueError("choose auth.env, file, prompt, profile or disabled")
+        raise ValueError("choose auth.env, file, prompt, owner, profile or disabled")
+    url = endpoint if exact else endpoint + "/v1/chat/completions"
+    if "owner" in auth:
+        auth = {"profile": profile_for_owner(auth["owner"], url)}
     if "profile" in auth:
-        check_profile(auth["profile"], endpoint if exact else endpoint + "/v1/chat/completions")
+        check_profile(auth["profile"], url)
     elif "file" in auth:
         auth = {"file": _path(base, auth["file"])}
     elif "env" in auth:

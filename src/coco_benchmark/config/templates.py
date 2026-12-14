@@ -7,7 +7,7 @@ import yaml
 from coco_benchmark.metrics.steady import SteadyPlan
 
 from .profiles import TEMPLATE_DIR, target_url, validate_name
-from .steady import SILICON, presets, source
+from .steady import PRESETS, SILICON, presets, source
 
 
 def portable(raw):
@@ -49,10 +49,10 @@ def portable(raw):
     auth = cfg.get("auth", {"prompt": True})
     if not isinstance(auth, dict) or len(auth) != 1:
         raise ValueError("请选择一种认证方式")
-    if "profile" in auth:
-        validate_name(auth["profile"])
+    if "profile" in auth or "owner" in auth:
+        validate_name(next(iter(auth.values())))
     elif auth.get("prompt") is not True and auth.get("disabled") is not True:
-        raise ValueError("共享模板只支持临时输入、已保存密钥名称或匿名访问")
+        raise ValueError("仅支持临时输入、属主、密钥名称或匿名访问")
     cfg["auth"] = auth
     load = cfg.get("load", {})
     if not isinstance(load, dict):
@@ -95,6 +95,10 @@ def import_yaml(text):
         raise ValueError("YAML 格式有误，请检查缩进与字段") from None
 
 
+def is_builtin(name):
+    return PRESETS.joinpath(validate_name(name) + ".yaml").is_file()
+
+
 def save_template(name, raw):
     validate_name(name)
     cfg = portable(raw)
@@ -102,6 +106,8 @@ def save_template(name, raw):
         raise ValueError("模板名称已存在，请另存为新名称")
     TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
     cfg["description"] = name
+    # A reusable workload must never select a person's credential.
+    cfg.pop("auth")
     with (TEMPLATE_DIR / (name + ".yaml")).open("x", encoding="utf-8") as f:
         yaml.safe_dump(cfg, f, sort_keys=False, allow_unicode=True)
     return cfg

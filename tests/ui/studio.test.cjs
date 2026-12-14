@@ -9,7 +9,15 @@ function dashboard() {
   const nodes = new Map();
   function element() {
     return {
-      children: [], attributes: {}, style: {}, classList: {add() {}, remove() {}},
+      children: [], attributes: {}, style: {}, value: "",
+      replaceChildren(...items){this.children=items},
+      add(item){this.append(item)},
+      get valueAsNumber(){return Number(this.value)},
+      querySelectorAll(){return []},
+      showModal(){},
+      focus(){},
+      scrollIntoView(){},
+      classList: {add() {}, remove() {}},
       append(...items) { this.children.push(...items); },
       setAttribute(k, v) { this.attributes[k] = String(v); },
       removeAttribute(k) { delete this.attributes[k]; },
@@ -22,6 +30,7 @@ function dashboard() {
     return nodes.get(id);
   }
   const ctx = vm.createContext({
+    Option: class {constructor(text,value){this.text=text;this.value=value}},
     window: { innerWidth: 400, innerHeight: 500, addEventListener() {} },
     document: { getElementById: get, createElement: element, createElementNS: element, addEventListener() {} },
     fetch: () => new Promise(() => {}), // Keep the normal status poll pending.
@@ -122,4 +131,85 @@ test("stop requires confirmation, sends the current job once and opens the parti
   assert.equal(get("reportLink").href,"/#2");
   ctx.display({...job, job_id:"new"});
   assert.equal(stop.disabled,false);
+});
+
+function savedOptions(){
+  const builtin={endpoint:"https://one.invalid/v1",model:"default",auth:{prompt:true},
+    tokenizer:{simple:true},load:{concurrency:2,rounds:3,input_tokens:512,max_output_tokens:32,ratio:.75,tolerance:.02}};
+  const custom={...builtin,endpoint:"https://one.invalid",model:"custom",auth:{profile:"old"},
+    tokenizer:{alias:"v4"},load:{...builtin.load,concurrency:10,total_requests:40,force_max:true}};
+  const target="https://one.invalid/v1/chat/completions",other="https://two.invalid/v1/chat/completions";
+  return {presets:{silicon:builtin,custom,different:{...custom,api_url:other}},
+    saved:["custom","different"],profiles:{qa:target,dev:target,old:other},
+    owners:{qa:"张三",dev:"李四",old:"张三"},aliases:{v4:"org/model"}};
+}
+
+test("switching owner, tokenizer and workload are independent within an endpoint",async()=>{
+  const {ctx,get}=dashboard();
+  const options=savedOptions();
+  ctx.fetch=async()=>({ok:true,json:async()=>options});
+  await ctx.loadOptions(true);
+  const auth=get("auth");
+  assert.equal(get("preset").children[0].label,"我的模板");
+  assert.equal(auth.children[2].label,"属主 · 张三");
+  assert.deepEqual(auth.children[2].children.map(o=>o.value),["@qa","@old"]);
+  assert.equal(auth.children[2].children[1].disabled,true);
+  auth.value="@qa";
+  ctx.update({target:{id:"auth"}});
+  ctx.selectTemplate("custom");
+  assert.equal(auth.value,"@qa");
+  assert.equal(get("source").value,"@v4");
+  assert.equal(ctx.config().load.total_requests,40);
+  assert.equal(ctx.config().load.force_max,true);
+  const before=ctx.config();
+  auth.value="@dev";
+  ctx.update({target:{id:"auth"}});
+  assert.deepEqual({...ctx.config(),auth:null},{...before,auth:null});
+  assert.equal(ctx.config().auth.profile,"dev");
+  get("source").value="simple";
+  ctx.update({target:{id:"source"}});
+  assert.equal(auth.value,"@dev");
+  get("model").value="edited";
+  await ctx.loadOptions();
+  assert.equal(auth.value,"@dev");
+  assert.equal(get("model").value,"edited");
+  ctx.selectTemplate("different");
+  assert.equal(auth.value,"prompt");
+  assert.equal(auth.children[2].children[0].disabled,true);
+  assert.equal(auth.children[2].children[1].disabled,false);
+});
+
+test("saving a credential records its owner and saving a plan excludes credentials",async()=>{
+  const {ctx,get}=dashboard(), options=savedOptions(), requests=[];
+  ctx.fetch=async(url,body)=>{
+    if(url==="/options")return {ok:true,json:async()=>options};
+    const payload=JSON.parse(body.body);
+    requests.push([url,payload]);
+    return {ok:true,json:async()=>url==="/key"?{...options.profiles,fresh:options.profiles.qa}:payload.config};
+  };
+  await ctx.loadOptions(true);
+  ctx.selectTemplate("custom");
+  get("key").value="temp";
+  async function save(key,name){
+    ctx.nameDialog(key);
+    if(key)get("saveOwner").value="测试组";
+    get("saveName").value=name;
+    get("naming").returnValue="save";
+    get("naming").onclose();
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  await save(true,"fresh");
+  assert.equal(requests[0][0],"/key");
+  assert.equal(requests[0][1].owner,"测试组");
+  assert.equal(requests[0][1].target.endpoint,"https://one.invalid");
+  assert.equal(requests[0][1].tokenizer,undefined);
+  assert.equal(get("auth").value,"@fresh");
+  assert.equal(get("key").value,"");
+  assert.equal(get("source").value,"@v4");
+  await save(false,"reusable");
+  assert.equal(requests[1][0],"/template");
+  assert.equal(requests[1][1].config.auth,undefined);
+  assert.equal(requests[1][1].key,undefined);
+  assert.equal(get("auth").value,"@fresh");
+  assert.equal(get("preset").value,"reusable");
 });

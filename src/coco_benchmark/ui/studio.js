@@ -17,7 +17,7 @@ function currentPhase(row){
   if(row.warmup_done<row.concurrency)return (row.started>row.concurrency?"测量中 · ":"")+"预热完成 "+row.warmup_done+" / "+row.concurrency;
   return "测量中";
 }
-let configs={}, aliases={}, profiles={}, preview=null, running=false;
+let configs={}, aliases={}, profiles={}, owners={}, saved=[], preview=null, running=false;
 function note(text,cls=""){$("note").className=cls;$("note").textContent=text}
 async function post(route,data={}){
   const res=await fetch("/"+route,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
@@ -30,24 +30,77 @@ function sources(){
   $("source").replaceChildren(new Option("Hugging Face 或兼容仓库","repo"),new Option("开发词表 · Simple","simple"));
   for(const name of Object.keys(aliases))$("source").add(new Option("已保存 · "+name,"@"+name));
 }
+function group(select,label,entries){
+  if(!entries.length)return;
+  const g=document.createElement("optgroup");
+  g.label=label;
+  for(const [text,value,disabled] of entries){
+    const option=new Option(text,value);
+    option.disabled=!!disabled;
+    g.append(option);
+  }
+  select.append(g);
+}
+function currentEndpoint(){
+  let address=$("endpoint").value.trim();
+  if(!address)return "";
+  if(!address.includes("://"))address="http://"+address;
+  if($("kind").value==="api_url")return address;
+  return address.replace(/\/+$/,"").replace(/\/v1(?:\/chat\/completions)?$/,"")+"/v1/chat/completions";
+}
 function authOptions(){
-  $("auth").replaceChildren(new Option("临时输入 API Key","prompt"),new Option("匿名访问","disabled"));
-  for(const name of Object.keys(profiles))$("auth").add(new Option("常用密钥 · "+name,"@"+name));
+  const auth=$("auth"), choice=auth.value, endpoint=currentEndpoint();
+  auth.replaceChildren(new Option("临时输入 API Key","prompt"),new Option("匿名访问","disabled"));
+  const byOwner=new Map();
+  for(const [name,url] of Object.entries(profiles)){
+    const owner=owners[name]||name;
+    if(!byOwner.has(owner))byOwner.set(owner,[]);
+    const label=owner===name?"属主 · "+owner:owner+" · "+name;
+    byOwner.get(owner).push([label+(url===endpoint?"":"（其他端点）"),"@"+name,url!==endpoint]);
+  }
+  for(const [owner,keys] of byOwner)group(auth,"属主 · "+owner,keys);
+  if(!byOwner.size)group(auth,"属主密钥",[["尚未保存属主密钥","",true]]);
+  auth.value=choice==="disabled"||choice?.startsWith("@")&&profiles[choice.slice(1)]===endpoint?choice:"prompt";
+  $("ownerList").replaceChildren(...Array.from(byOwner.keys(),name=>new Option(name,name)));
 }
 function fillPresets(selected,label="未保存的配置"){
-  $("preset").replaceChildren();
-  if(!selected)$("preset").add(new Option(label,""));
-  for(const [name,c] of Object.entries(configs))$("preset").add(new Option(c.description||name,name));
-  $("preset").value=selected;
+  const select=$("preset");
+  select.replaceChildren();
+  if(!selected)select.add(new Option(label,""));
+  group(select,"我的模板",saved.map(name=>[name,name]));
+  group(select,"内置预设",Object.entries(configs).filter(([name])=>!saved.includes(name)).map(([name,c])=>[c.description||name,name]));
+  select.value=selected;
+}
+async function loadOptions(initial=false){
+  const options=await post("options");
+  const preset=$("preset").value, source=$("source").value, auth=$("auth").value;
+  configs=options.presets;saved=options.saved;aliases=options.aliases;profiles=options.profiles;owners=options.owners;
+  sources();authOptions();
+  if(initial){
+    fillPresets("silicon");apply(configs.silicon);return;
+  }
+  fillPresets(Object.hasOwn(configs,preset)?preset:"");
+  $("source").value=source;
+  update();
+  if(!$("source").value||$("auth").value!==auth)note("原密钥或词表已移除，请重新选择。","error");
+  else note("列表已更新 · "+saved.length+" 个模板 · "+Object.keys(profiles).length+" 个常用密钥","ready");
+}
+function selectTemplate(name){
+  $("preset").value=name;
+  apply(configs[name]);
 }
 function apply(raw){
-  const v=raw.load, tok=raw.tokenizer;
+  const v=raw.load, tok=raw.tokenizer, previousEndpoint=currentEndpoint();
   $("context").value=raw.context?JSON.stringify(raw.context,null,2):"";
   $("toolPanel").open=!!raw.context;
   $("endpoint").value=raw.api_url||raw.endpoint;$("kind").value=raw.api_url?"api_url":"endpoint";
-  $("model").value=raw.model;$("key").value="";
-  const profile=raw.auth?.profile;
-  $("auth").value=profile&&Object.hasOwn(profiles,profile)?"@"+profile:raw.auth?.disabled?"disabled":"prompt";
+  $("model").value=raw.model;
+  // The workload owns the model, tokenizer and load. Credentials belong to the operator.
+  if(previousEndpoint!==currentEndpoint()){
+    $("key").value="";
+    $("auth").value="prompt";
+  }
+  authOptions();
   $("countMode").value=tok.body_only?"body":"auto";
   $("source").value=tok.simple?"simple":tok.alias?"@"+tok.alias:"repo";
   $("repo").value=tok.repo||"";$("alias").value="";
@@ -60,7 +113,6 @@ function apply(raw){
   $("force").value=v.force_max?"on":"off";
   for(const k of keys)$(k).value=Number((v[k]*(["ratio","tolerance"].includes(k)?100:1)).toFixed(10));
   update();
-  if(profile&&!Object.hasOwn(profiles,profile))note("未找到密钥配置 "+profile+"，请重新选择。","error");
   if(!$("source").value)note("未找到词表别名，请重新选择。","error");
 }
 function target(){return {[$("kind").value]:$("endpoint").value.trim()}}
@@ -86,11 +138,14 @@ function completeConfig(){
 function update(e){
   const id=e?.target.id;
   if(["endpoint","kind","auth"].includes(id))$("key").value="";
-  if(["endpoint","kind"].includes(id))$("auth").value="prompt";
+  if(["endpoint","kind"].includes(id)){
+    $("auth").value="prompt";authOptions();
+  }
   if(["key","alias"].includes(id))return;
   const a=$("auth").value;
   $("keyArea").hidden=a!=="prompt";
-  $("authHint").textContent=a.startsWith("@")?"密钥仅用于 "+profiles[a.slice(1)]:a==="disabled"?"不发送认证信息。":"常用密钥写入系统凭据库，模板仅保存名称。";
+  $("authHint").textContent=a.startsWith("@")?"属主「"+owners[a.slice(1)]+"」 · 密钥「"+a.slice(1)+"」 · 仅用于 "+profiles[a.slice(1)]:
+    a==="disabled"?"不发送认证信息。":"输入后可按属主保存密钥。同一密钥可搭配不同模型、词表和压测模板使用。";
   preview=null;$("run").disabled=true;$("export").hidden=true;note("");
   const s=$("source").value;
   $("remote").hidden=s!=="repo";
@@ -131,7 +186,7 @@ async function busy(task){
     $("run").disabled=!preview;$("export").hidden=!preview;
   }
 }
-$("preset").onchange=()=>{if($("preset").value)apply(configs[$("preset").value])};
+$("preset").onchange=()=>{if($("preset").value)selectTemplate($("preset").value)};
 $("new").onclick=()=>{
   fillPresets("","新建 · 未保存");
   apply({...configs.silicon,model:"",tokenizer:{repo:""},load:{...configs.silicon.load,total_requests:8}});
@@ -145,26 +200,45 @@ $("upload").onchange=()=>busy(async()=>{
   const cfg=await post("import",{yaml:await file.text()});
   fillPresets("","已导入 · "+file.name);apply(cfg);
 });
+$("refreshOptions").onclick=()=>busy(()=>loadOptions());
+$("cancelName").onclick=()=>$("naming").close("cancel");
 function nameDialog(key){
-  $("dialogTitle").textContent=key?"保存为常用密钥":"另存为压测模板";
-  $("dialogHint").textContent=key?"将写入系统凭据库，并绑定当前端点 "+$("endpoint").value:"模板保存在本机，包含工具与历史内容，不包含 API Key 原文。";
+  if(key&&!$("key").value.trim()){
+    $("key").focus();$("authHint").textContent="请先输入 API Key，再保存为属主密钥。";return;
+  }
+  $("dialogTitle").textContent=key?"保存为属主密钥":"另存为压测模板";
+  $("dialogHint").textContent=key?"密钥保存在系统凭据库，仅用于 "+$("endpoint").value+"。同一属主可保存多个不同名称的密钥。":
+    "保存模型、词表、负载和工具历史。认证方式单独选择，模板不保存属主或 API Key。";
+  $("ownerRow").hidden=!key;
+  $("saveOwner").required=key;
+  $("saveOwner").value="";
+  $("saveNameLabel").textContent=key?"密钥名称（可选）":"模板名称";
+  $("saveName").required=!key;
+  $("saveName").placeholder=key?"留空使用属主名，例如张三":"输入模板名称";
   $("saveName").value="";
   $("naming").returnValue="";
   $("naming").onclose=()=>{
     if($("naming").returnValue!=="save")return;
     busy(async()=>{
-      const name=$("saveName").value.trim();
+      const owner=$("saveOwner").value.trim();
+      const name=$("saveName").value.trim()||(key?owner:"");
       if(key){
-        profiles=await post("key",{name,target:target(),key:$("key").value.trim()});
-        authOptions();$("auth").value="@"+name;$("key").value="";update();
-        note("常用密钥已保存 · "+name,"ready");
+        if(!owner)throw Error("请填写密钥属主");
+        profiles=await post("key",{name,owner,target:target(),key:$("key").value.trim()});
+        owners[name]=owner;
+        $("key").value="";authOptions();$("auth").value="@"+name;update();
+        note("已保存属主「"+owner+"」的密钥「"+name+"」","ready");
       }else{
-        const cfg=await post("template",{name,config:completeConfig()});
-        configs[name]=cfg;fillPresets(name);note("模板已保存 · "+name,"ready");
+        const config=completeConfig();
+        delete config.auth;
+        const cfg=await post("template",{name,config});
+        configs[name]=cfg;saved.push(name);fillPresets(name);update();
+        note("模板已保存 · "+name+"。认证方式独立选择。","ready");
       }
     });
   };
   $("naming").showModal();
+  $(key?"saveOwner":"saveName").focus();
 }
 $("saveKey").onclick=()=>nameDialog(true);
 $("savePlan").onclick=()=>nameDialog(false);
@@ -368,10 +442,7 @@ async function monitor(){
   }else display(state);
   if(running){setTimeout(monitor,state.catching_up?50:1000);return}
   $("setup").hidden=false;
-  if(!configs.silicon)await busy(async()=>{
-    const options=await post("options");configs=options.presets;aliases=options.aliases;profiles=options.profiles;
-    sources();authOptions();fillPresets("silicon");apply(configs.silicon);
-  });
+  if(!configs.silicon)await busy(()=>loadOptions(true));
   if(state.message&&state.state==="idle")note(state.message,"error");
   if(state.state!=="idle"&&configs.silicon)note("执行已结束，重新校验后可再次运行。");
 }

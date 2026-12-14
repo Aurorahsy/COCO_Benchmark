@@ -67,15 +67,42 @@ def _metadata(name):
     return json.loads(path.read_text("utf-8"))
 
 
+def credential_catalog():
+    """Only expose the owner, key name and destination. Legacy entries use their name."""
+    entries = {}
+    for path in sorted(KEY_DIR.glob("*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = _metadata(path.stem)
+            owner = validate_name(data.get("owner", path.stem))
+            endpoint = target_url({"api_url": data["endpoint"]})
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+        entries[path.stem] = {"owner": owner, "endpoint": endpoint}
+    return entries
+
+
 def profiles():
-    return {
-        p.stem: _metadata(p.stem)["endpoint"]
-        for p in sorted(KEY_DIR.glob("*.json"))
-        if p.is_file() and not p.is_symlink()
-    }
+    return {name: info["endpoint"] for name, info in credential_catalog().items()}
 
 
-def save_key(name, url, value):
+def profile_for_owner(owner, url):
+    validate_name(owner)
+    matches = [
+        name
+        for name, info in credential_catalog().items()
+        if info["owner"] == owner and info["endpoint"] == url
+    ]
+    if not matches:
+        raise ValueError("该属主在当前 API 地址没有已保存的密钥")
+    if len(matches) > 1:
+        raise ValueError("该属主有多个可用密钥，请使用 --key-profile 或 auth.profile 指定密钥名称")
+    return matches[0]
+
+
+def save_key(name, url, value, *, owner=None):
+    owner = validate_name(name if owner is None else owner)
     path = KEY_DIR / (validate_name(name) + ".json")
     if path.exists():
         raise ValueError("密钥名称已存在，请使用新名称")
@@ -84,7 +111,7 @@ def save_key(name, url, value):
     _vault("set_password", uid, url, valid_key(value))
     try:
         with path.open("x", encoding="utf-8") as file:
-            json.dump({"endpoint": url, "uid": uid}, file)
+            json.dump({"endpoint": url, "uid": uid, "owner": owner}, file)
     except OSError:
         _vault("delete_password", uid, url)
         raise
