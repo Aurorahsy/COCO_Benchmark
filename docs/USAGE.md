@@ -4,27 +4,24 @@
 
 ## 1. 安装
 
-使用 Conda 创建隔离环境并从源码安装：
+在含 `pyproject.toml` 的项目目录中操作。完整的 uv、Conda 和 Windows PowerShell 步骤见 [README 安装指南](../README.md#安装)。
+
+如果已有项目环境，可直接运行 `.venv/bin/coco-benchmark steady smoke` 验证。Windows 下用 `.\.venv\Scripts\coco-benchmark.exe steady smoke`。
+
+使用 uv 首次建立开发环境时执行以下命令。已有 `.venv` 时跳过第一行。
 
 ```bash
-conda create -n coco-benchmark python=3.11
-conda activate coco-benchmark
-python -m pip install .
+uv venv --python 3.12 .venv
+uv pip install --python .venv -e '.[dev,analysis,tokenizers]'
 ```
 
-开发时使用 editable install，并安装测试、分析和 tokenizer 依赖：
+激活项目环境后验证安装并运行测试。
 
 ```bash
-python -m pip install -e '.[dev,analysis,tokenizers]'
-pytest
-ruff check src tests
-```
-
-确认 CLI 可用：
-
-```bash
-coco-benchmark --version
 coco-benchmark --help
+coco-benchmark steady smoke
+python -m pytest
+ruff check src tests
 ```
 
 ## 2. 最短可用流程
@@ -252,11 +249,7 @@ tokenization:
 
 ### 正式评测
 
-安装可选依赖：
-
-```bash
-python -m pip install '.[tokenizers]'
-```
+如果此前只安装了基础包，请按 [README 安装指南](../README.md#安装)为项目环境补装 `tokenizers` 依赖。
 
 配置真实 tokenizer，并固定 revision：
 

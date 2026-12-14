@@ -21,26 +21,48 @@ COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能
 
 ## 安装
 
-使用 Conda 创建独立环境并从源码安装：
+先进入包含 `pyproject.toml` 的代码仓库目录。以下命令使用 Python 3.11 或更高版本。已有可用的 `.venv` 时，直接激活即可，无需重新安装。
+
+### 已有项目环境
+
+macOS 或 Linux 下执行
 
 ```bash
-conda create -n coco-benchmark python=3.11 -y
+source .venv/bin/activate
+coco-benchmark steady smoke
+```
+
+Windows PowerShell 下执行
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+coco-benchmark steady smoke
+```
+
+看到「预览完成」即可启动 `coco-benchmark studio`。每次打开新终端需重新激活，也可以直接运行 `.venv/bin/coco-benchmark studio`，Windows 下用 `.\.venv\Scripts\coco-benchmark.exe studio`。
+
+### 使用 uv 首次安装
+
+仅在项目还没有 `.venv` 时运行第一行。第二行安装项目和 Hugging Face 分词依赖。安装后按上面的步骤激活并验证。
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv -e '.[tokenizers]'
+```
+
+开发和测试可改用 `uv pip install --python .venv -e '.[dev,tokenizers]'`。需要分析工具时再加 `analysis`。
+
+> 遇到 `externally-managed-environment` 时请检查是否使用了全局 Python。uv 创建的虚拟环境可能没有 pip，遇到 `No module named pip` 也可直接用上面的 `uv pip install --python .venv` 安装命令。无需使用 `--break-system-packages`。
+
+### 使用 Conda 安装
+
+已使用 Conda 的用户可单独选择这套命令。
+
+```bash
+conda create -n coco-benchmark python=3.12 pip -y
 conda activate coco-benchmark
-python -m pip install .
-```
-
-正式使用 Hugging Face tokenizer：
-
-```bash
-python -m pip install '.[tokenizers]'
-```
-
-开发环境：
-
-```bash
-python -m pip install -e '.[dev,analysis,tokenizers]'
-pytest
-ruff check src tests
+python -m pip install -e '.[tokenizers]'
+coco-benchmark steady smoke
 ```
 
 ## Web 工作台
@@ -51,7 +73,7 @@ ruff check src tests
 coco-benchmark studio
 ```
 
-1. 右上角选择预设。首次离线试用可选「离线演练」，点击「校验并预览」即可。开发词表适合验证流程。需要真实模板时先安装 `python -m pip install '.[tokenizers]'`。
+1. 右上角选择预设。首次离线试用可选「离线演练」，点击「校验并预览」即可。开发词表适合验证流程。需要真实模板时先按[安装指南](#安装)装好分词依赖。
 2. 填写标准服务地址或完整 POST 地址、模型名。默认地址为[硅基流动](https://docs.siliconflow.cn/docs/api/chat-completions-post)的 `https://api.siliconflow.cn/v1`。模型名是可编辑示例，请按账户可用模型修改并匹配词表。
 3. 填写 Hugging Face 仓库首页链接或 `组织/模型`，也支持相同下载协议的 HTTPS 仓库。填写别名并保存后，下次可在「词表来源」直接选用。别名文件为启动目录下的 `.private/tokenizers.yaml`，只保存仓库地址，同名不同地址会被拒绝。
 4. 设置线程数、测量轮数、输入长度、输出上限、缓存目标和容差。带工具的请求可选「工具调用」预设，编辑工具定义和历史 JSON。预览会按完整模板逐条验证输入与前缀，使用远程仓库时可能下载分词文件。可下载 YAML 供 CLI 使用。
