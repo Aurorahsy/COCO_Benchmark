@@ -10,14 +10,16 @@
 - 单次回放的 TPOT、吞吐量、客户端在途并发、联合 Goodput 和整轮 SLA 检查。
 - Prometheus 轮询与 vLLM、vLLM Ascend、MindIE、NPU 核心指标规范化。
 - Linux CI、ruff、pytest 和覆盖率门禁。
+- 有界预拼装、滑动调度、事件批写、独立测量窗口和 OpenAI Chat 离线核验。
 
 ## 下一阶段
 
+- 分桶与递增输入、按组前缀复用和逐请求输出预算。
 - 引擎版本自动发现及版本化映射矩阵。
 - MindIE 官方 exporter 多版本 fixtures。
 - Ascend `npu-smi` exporter 集成测试和多卡聚合。
 - 多进程、分布式负载发生器及客户端饱和检测。
-- 分层报告、独立测量窗口、SLA 自动调压与容量复测。
+- 分层报告、SLA 自动调压与容量复测。
 - 实际图片素材绑定、视觉 token 预算和多模态回放。
 - SGLang 引擎指标适配。
 - Agent 工具执行与任务完成时间评价。

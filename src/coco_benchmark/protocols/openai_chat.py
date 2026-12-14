@@ -372,7 +372,8 @@ class OpenAIChatAdapter:
                 },
             )
 
-    def finalize(self, events: Sequence[ResponseEvent]) -> CanonicalResponse:
+    @staticmethod
+    def finalize(events: Sequence[ResponseEvent]) -> CanonicalResponse:
         text = "".join(
             str(event.payload.get("text", ""))
             for event in events

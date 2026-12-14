@@ -271,6 +271,33 @@ coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/qa --
 - 取消时先停止生产，再排空已入队事件。事件标识、起止或序号异常、落盘失败均终止本轮，不发布回执。残留 JSONL 只供诊断。输出目录已有回执时请使用新的 `--run-id`。
 - 在仓库根目录运行 `python examples/compare_capture.py`，以独立进程比较相同的本地模拟流。200 条同时到达，最大并发 32，每条 16 个文本分片。派发速率按计时开始至最后一次尝试开始计算，CPU 时间覆盖整个 run，峰值 RSS 为进程级数值（macOS/Linux）。结果仅用于对照客户端开销。
 
+### 测量窗口与离线核验
+
+默认统计整轮。要观察固定时段，选择覆盖该时段的 trace，并在运行时传入正整数 `--measure-ms`。例如从第 1 秒起测量 5 秒，随后再跟踪 2 秒。
+
+```bash
+coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/qa --dataset-id qa --run-id window-demo --warmup-ms 1000 --measure-ms 5000 --drain-ms 2000 --min-goodput-ratio 0.9
+coco-benchmark verify results/window-demo
+coco-benchmark report results/window-demo
+```
+
+时间相对回放开始，左闭右开。示例的预热为 [0, 1)，测量为 [1, 6)，排空为 [6, 8)，单位秒。省略预热默认从 0 开始，省略排空时限则跟踪至全部终止。排空设为 0 时只跟踪到测量结束。窗口仅划分统计范围，原 trace 仍按计划全部发出。最后一条请求提前结束时，观察至测量窗结束，空闲时间计入分母。
+
+- `receipt.json` 与 CLI JSON 顶层 `throughput`、`sla` 仍覆盖整轮。新增 `measurement` 保存窗口结果，未指定窗口时为空。整轮时长仍截至最后一次尝试终止。
+- `measurement.events` 分别按计划、启动和终止时间计数。`measurement.throughput` 按窗内终止统计完成、成功和达标 QPS，包含从预热跨入的完成。TPS 来自窗内成功终止请求的 usage。并发按每次在途区间与测量窗的交集积分，p90 和 p99 按时间加权，包含空闲时间。
+- `measurement.cohort` 和 `measurement.sla` 只跟踪窗内计划发起的请求。计划在第 5 秒、完成在第 7 秒的请求进入联合达标率分母，完成归入排空，不贡献测量窗 QPS。第 8 秒才完成按未完成计，截止仍未启动的请求也包含在未完成数中。
+- 指定窗口时，run 退出码以 `measurement.decision` 为准。请求失败、未完成或显式门槛不通过为 fail。没有计划样本或缺必要观测且无已知失败为 unknown。仅 pass 返回 0，fail 或 unknown 返回 1，参数错误为 2。整轮稳定性和客户端自检仍需单独检查。
+
+离线命令只读本地目录，不访问模型服务。`verify` 输出核验状态和差异路径，`report` 还输出从事件和请求计划复算的 JSON。两者检查三份产物的哈希、记录数、事件顺序和终止，比较逐请求摘要、整轮指标与窗口结果。核验状态描述证据一致性，服务未达标的运行也可以通过核验。
+
+| 状态 | 退出码 | 含义 |
+| --- | ---: | --- |
+| verified | 0 | 本次可核验的运行记录一致 |
+| invalid | 1 | 缺文件、记录损坏或复算有差异，复算结果仅供定位 |
+| partial | 3 | 旧版 1.0 缺少独立回执校验，或 minimal 需沿用记录中的正文与工具有效性判定 |
+
+回执 1.1 要求同目录有 `receipt.sha256`。它能发现回执改动，不能证明文件来源。若需抵抗整套文件一起被替换，应另行保管可信校验值。离线核验不重建原始数据集、调度器内部状态或可选的引擎采样。
+
 ### 产物清单
 
 每次运行写入 `results/<run-id>/`：
@@ -280,6 +307,7 @@ coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/qa --
 - `run.json`：endpoint、model、协议能力和运行摘要。
 - `engine_metrics.jsonl`：可选的规范化 Prometheus 引擎与硬件指标。
 - `receipt.json`：可机器校验的 `BenchmarkRunReceipt`，用于判断实验输入、运行状态、SLA、稳定性、客户端健康和 artifact 完整性。
+- `receipt.sha256` 保存 receipt.json 原始字节的 SHA-256。
 
 `--engine` 支持 `vllm`、`vllm-ascend` 和 `mindie`。未指定
 `--metrics-endpoint` 时不会启动指标采集。采集失败会产生 warning，但不会把推理请求结果改写为失败。

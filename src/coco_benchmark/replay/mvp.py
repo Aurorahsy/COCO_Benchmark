@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter_ns
 from typing import Any
@@ -17,6 +19,7 @@ from coco_benchmark.domain.run import (
     ArtifactReference,
     BenchmarkRunReceipt,
     ExperimentInputContract,
+    MeasurementWindow,
     RunStatus,
     RunTimeWindow,
 )
@@ -28,6 +31,7 @@ from coco_benchmark.metrics import (
     summarize_request,
 )
 from coco_benchmark.metrics.throughput import aggregate_throughput
+from coco_benchmark.metrics.window import Observation, measure
 from coco_benchmark.protocols.base import AttemptContext, CompiledRequest, ProtocolAdapter
 from coco_benchmark.telemetry.pipeline import BatchPipeline, CaptureConfig, JsonlArtifact
 
@@ -65,6 +69,7 @@ class MvpRunner:
         max_in_flight_bytes: int = 256 * 1024**2,
         wait_for_parent: bool = False,
         capture: CaptureConfig | None = None,
+        window: MeasurementWindow | None = None,
     ) -> None:
         self._limits = ReplayLimits(
             max_in_flight,
@@ -72,6 +77,7 @@ class MvpRunner:
             max_prepared_bytes,
             max_in_flight_bytes,
         )
+        self._window = window
         self._capture = capture or CaptureConfig()
         self._wait_for_parent = wait_for_parent
         self._adapter = adapter
@@ -117,6 +123,7 @@ class MvpRunner:
         succeeded = 0
 
         summaries: list[RequestMetricSummary] = []
+        observations: list[Observation] = []
 
         async def execute_one(index: int, compiled: CompiledRequest, dispatch: Dispatch) -> int:
             spec = requests[index]
@@ -180,6 +187,10 @@ class MvpRunner:
                 "dispatch_lag_ms": lag_ms,
                 "workload_tags": dict(spec.workload_tags),
             }
+            if self._window:
+                observations.append(
+                    Observation(summary, target_ns, sent_ns, events[-1].client_monotonic_ns)
+                )
             summaries.append(summary)
             return record
 
@@ -224,6 +235,14 @@ class MvpRunner:
             scheduler_stats = await pipeline.run(scheduler.run(start_ns, execute_one))
         if pending or completed != len(requests) or pipeline.accepted != event_file.records:
             raise ValueError("incomplete telemetry, refusing to publish receipt")
+        measurement = None
+        if self._window:
+            # Observe the full requested interval even when all sends finish early.
+            _, end_ns, _ = self._window.bounds(start_ns)
+            remaining = end_ns - perf_counter_ns()
+            if remaining > 0:
+                await asyncio.sleep(remaining / 1e9)
+            measurement = measure(observations, start_ns, self._window, self._thresholds)
         finished_at = datetime.now(UTC).isoformat()
         duration_ns = max(end for _, end in spans) - start_ns
         duration_ms = duration_ns / 1_000_000
@@ -247,6 +266,9 @@ class MvpRunner:
                 "endpoint": self._target.endpoint,
                 "model": self._target.model,
             },
+            "trace_start_ns": start_ns,
+            "measurement_window": to_primitive(self._window),
+            "thresholds": to_primitive(self._thresholds),
             "protocol_capabilities": to_primitive(capabilities),
             "output_files": {
                 "events": events_path.name,
@@ -287,7 +309,8 @@ class MvpRunner:
             ),
         )
         receipt = BenchmarkRunReceipt(
-            schema_version="1.0",
+            schema_version="1.1",
+            measurement=measurement,
             run_id=actual_run_id,
             status=status,
             input_contract=ExperimentInputContract(
@@ -302,6 +325,7 @@ class MvpRunner:
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,
                     "capture": to_primitive(self._capture),
+                    "measurement_window": to_primitive(self._window),
                 },
                 evaluation=to_primitive(self._thresholds),
             ),
@@ -319,15 +343,17 @@ class MvpRunner:
             artifacts=artifacts,
             warnings=("event_queue_backpressure",) if pipeline.blocks else (),
             metadata={
+                **self._run_metadata,
                 "status_history": lifecycle.history,
                 "trace_start_ns": start_ns,
                 "error_samples": error_samples,
-                **self._run_metadata,
                 "scheduler": scheduler_stats,
                 "telemetry": pipeline.stats(),
             },
         )
-        (self._output_directory / "receipt.json").write_text(
-            json.dumps(to_primitive(receipt), ensure_ascii=False, indent=2), encoding="utf-8"
+        encoded = json.dumps(to_primitive(receipt), ensure_ascii=False, indent=2).encode("utf-8")
+        receipt_path.with_suffix(".sha256").write_text(
+            sha256(encoded).hexdigest() + "\n", encoding="ascii"
         )
+        receipt_path.write_bytes(encoded)
         return result

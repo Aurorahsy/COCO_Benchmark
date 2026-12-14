@@ -15,8 +15,10 @@ import yaml
 from coco_benchmark import __version__
 from coco_benchmark.config import load_request_profile
 from coco_benchmark.domain.common import content_hash, to_primitive
+from coco_benchmark.domain.run import MeasurementWindow
 from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
 from coco_benchmark.metrics import SlaThresholds
+from coco_benchmark.metrics.offline import inspect_run
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.telemetry.pipeline import CaptureConfig
@@ -55,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
+    for command in ("verify", "report"):
+        offline = subparsers.add_parser(command, help=f"{command} a saved run offline")
+        offline.add_argument("directory", type=Path)
     validate = subparsers.add_parser("validate-workload", help="validate a JSONL workload")
     validate.add_argument("workload", type=Path)
     images = subparsers.add_parser("plan-images", help="plan offline image slots without media")
@@ -88,13 +93,20 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--event-queue-size", type=int, default=4096)
     run.add_argument("--event-batch-size", type=int, default=128)
     run.add_argument("--event-sample", choices=("full", "minimal"), default="full")
+    run.add_argument("--warmup-ms", type=int, default=0)
+    run.add_argument("--measure-ms", type=int, help="fixed measurement duration within the trace")
+    run.add_argument("--drain-ms", type=int, help="extra SLA follow-up time (default: all)")
     sla = run.add_argument_group("SLA thresholds")
     defaults = SlaThresholds()
     sla.add_argument("--ttft-ms", type=float, default=defaults.ttft_ms, help="per request")
     sla.add_argument("--tpot-ms", type=float, default=defaults.tpot_ms, help="per request")
     sla.add_argument("--min-decode-tps", type=float, help="per-request decode tokens/s")
-    sla.add_argument("--ttft-p90-ms", type=float, help="whole-run p90 among successful requests")
-    sla.add_argument("--min-goodput-ratio", type=float, help="whole-run joint pass ratio (0..1)")
+    sla.add_argument(
+        "--ttft-p90-ms", type=float, help="trace or window p90 among successful requests"
+    )
+    sla.add_argument(
+        "--min-goodput-ratio", type=float, help="trace or window joint pass ratio (0..1)"
+    )
     run.add_argument("--connect-timeout", type=float, default=5.0)
     run.add_argument("--read-timeout", type=float, default=180.0)
     run.add_argument("--engine", choices=("vllm", "vllm-ascend", "mindie"))
@@ -118,6 +130,11 @@ async def _run(args: argparse.Namespace) -> int:
             f"Generate one first: coco-benchmark build-dataset {args.protocol} "
             "--dataset-id <id> --config <dataset.yaml> --output-dir <directory>"
         )
+    window = None
+    if args.measure_ms is not None:
+        window = MeasurementWindow(args.measure_ms, args.warmup_ms, args.drain_ms)
+    elif args.warmup_ms or args.drain_ms is not None:
+        raise ValueError("--warmup-ms and --drain-ms require --measure-ms")
     endpoint = _normalize_endpoint(args.server)
     thresholds = SlaThresholds(
         ttft_ms=args.ttft_ms,
@@ -163,6 +180,7 @@ async def _run(args: argparse.Namespace) -> int:
             wait_for_parent=args.wait_for_parent,
             capture=CaptureConfig(args.event_queue_size, args.event_batch_size, args.event_sample),
             thresholds=thresholds,
+            window=window,
             run_metadata={
                 "dataset_id": bundle.dataset_id,
                 "dataset_protocol": bundle.protocol,
@@ -206,12 +224,15 @@ async def _run(args: argparse.Namespace) -> int:
                     **to_primitive(result),
                     "throughput": receipt["throughput"],
                     "sla": receipt["sla"],
+                    "measurement": receipt["measurement"],
                 },
                 ensure_ascii=False,
             )
         )
     else:
         print(render_run_summary(receipt, result.output_directory))
+    if window:
+        return 0 if receipt["measurement"]["passed"] else 1
     gates = receipt["sla"]["window_checks"]
     return 0 if not result.failed_requests and all(v == "pass" for v in gates.values()) else 1
 
@@ -223,6 +244,12 @@ def main() -> int:
         if args.command is None:
             parser.print_help()
             return 0
+        if args.command in ("verify", "report"):
+            audit = inspect_run(args.directory)
+            if args.command == "verify":
+                del audit["report"]
+            print(json.dumps(audit, ensure_ascii=False, indent=2))
+            return {"verified": 0, "invalid": 1, "partial": 3}[audit["status"]]
         if args.command == "validate-workload":
             return _validate(args.workload)
         if args.command == "plan-images":

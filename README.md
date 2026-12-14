@@ -90,6 +90,9 @@ coco-benchmark run 127.0.0.1:8000 openai-chat \
 - `run.json`：本次 endpoint、model、协议能力和运行摘要。
 - `engine_metrics.jsonl`：请求队列、KV Cache、token counters 与可用的 NPU 指标。
 - `receipt.json`：实验输入指纹、run ID、时间窗口、artifact 哈希、错误分类、SLA、稳定性与压测端自检结论。
+- `receipt.sha256` 保存回执文件的 SHA-256。
+
+运行时可加 `--warmup-ms 1000 --measure-ms 5000 --drain-ms 2000`。使用 `coco-benchmark verify results/<run-id>` 核对证据，使用 `coco-benchmark report results/<run-id>` 离线复算。详见[窗口与离线核验](docs/USAGE.md#测量窗口与离线核验)。
 
 ## 文档
 

@@ -99,3 +99,69 @@ def test_window_and_per_request_gates_are_independent():
         SlaThresholds(min_decode_tps=30, min_goodput_ratio=0.9),
     )
     assert unknown["window_checks"]["min_goodput_ratio"] == "unknown"
+
+
+def test_window_separates_plans_completions_and_clipped_concurrency():
+    from coco_benchmark.domain.run import MeasurementWindow
+    from coco_benchmark.metrics.window import Observation, measure
+
+    def row(name, plan, start, end, success=True):
+        return Observation(
+            summary(name, success=success), plan * 1_000_000, start * 1_000_000, end * 1_000_000
+        )
+
+    rows = [
+        row("warm", 0, 0, 50),
+        row("left", 0, 50, 100),
+        row("cross", 50, 50, 150),
+        row("drain", 100, 100, 200),
+        row("timeout", 120, 150, 175, False),
+        row("cutoff", 150, 175, 250),
+        row("waiting", 199, 250, 275),
+        row("next", 200, 200, 225),
+    ]
+    result = measure(rows, 0, MeasurementWindow(100, 100, 50), SlaThresholds(min_goodput_ratio=0.5))
+    assert result["events"] == {
+        "planned": 4,
+        "started": 3,
+        "completed": 3,
+        "successful": 2,
+        "goodput": 2,
+        "warmup_completions": 1,
+        "post_window_completions": 4,
+    }
+    assert result["cohort"] == {
+        "planned": 4,
+        "successful": 1,
+        "failed": 1,
+        "timeouts": 1,
+        "unfinished": 2,
+        "not_started_by_cutoff": 1,
+        "completed_in_drain": 1,
+        "completion_ratio": 0.5,
+    }
+    rates = result["throughput"]
+    assert rates["completed_qps"] == 30 and rates["goodput_qps"] == 20
+    assert rates["started_qps"] == 30 and rates["planned_qps"] == 40
+    assert rates["input_tps"] == 200
+    assert rates["mean_in_flight"] == rates["peak_in_flight"] == 2
+    assert result["sla"]["goodput_ratio"] == 0.25
+    assert result["sla"]["window_checks"]["min_goodput_ratio"] == "fail"
+    assert not result["passed"]
+    zero = measure(rows, 0, MeasurementWindow(100, 100, 0), SlaThresholds())
+    assert zero["cohort"]["unfinished"] == 3
+    unlimited = measure(rows, 0, MeasurementWindow(100, 100), SlaThresholds())
+    assert unlimited["cohort"]["completed_in_drain"] == 3
+    empty = measure(rows, 0, MeasurementWindow(100, 300), SlaThresholds())
+    assert not empty["passed"] and empty["sla"]["goodput_ratio"] is None
+
+
+def test_idle_time_contributes_to_concurrency_quantiles():
+    from coco_benchmark.domain.run import MeasurementWindow
+    from coco_benchmark.metrics.window import Observation, measure
+
+    row = Observation(replace(summary("a"), output_tokens=None, tpot_ms=None), 0, 0, 5_000_000)
+    report = measure([row], 0, MeasurementWindow(100), SlaThresholds())
+    assert report["throughput"]["in_flight_p90"] == 0
+    assert report["throughput"]["in_flight_p99"] == 1
+    assert report["decision"] == "unknown"

@@ -189,6 +189,37 @@ def render_run_summary(receipt: dict[str, Any], output_directory: str) -> str:
             _check_result(client["healthy"]),
         ),
     ]
+    window = receipt.get("measurement")
+    if window:
+        cohort = window["cohort"]
+        measured = window["throughput"]
+        outcomes = window["sla"]
+        gates = [(name, value.upper()) for name, value in outcomes["window_checks"].items()]
+        throughput.insert(
+            0,
+            render_table(
+                "Measurement window",
+                [
+                    ("Window decision", window["decision"].upper()),
+                    ("Duration", _value(window["duration_ms"], " ms")),
+                    (
+                        "Planned / started / completed",
+                        f"{cohort['planned']} / {window['events']['started']} / {window['events']['completed']}",
+                    ),
+                    ("Completed QPS", _value(measured["completed_qps"])),
+                    ("Goodput QPS", _value(measured["goodput_qps"])),
+                    (
+                        "Input / output TPS",
+                        f"{_value(measured['input_tps'])} / {_value(measured['output_tps'])}",
+                    ),
+                    ("Mean in flight", _value(measured["mean_in_flight"])),
+                    ("Cohort failed / unfinished", f"{cohort['failed']} / {cohort['unfinished']}"),
+                    ("Cohort TTFT p90", _value(outcomes["ttft_p90_ms"], " ms")),
+                    ("Cohort goodput ratio", _value(outcomes["goodput_ratio"])),
+                    *gates,
+                ],
+            ),
+        )
     details = [
         ("Overall stability", _check_result(stability["stable"])),
         ("Stability reasons", ", ".join(stability["reasons"]) or "None"),
@@ -206,11 +237,11 @@ def render_run_summary(receipt: dict[str, Any], output_directory: str) -> str:
         details.append((f"Error sample {index}", str(message)))
     return "\n\n".join(
         [
-            render_table("Run Overview", overview),
+            render_table("Whole trace" if window else "Run Overview", overview),
             render_grid("Request Outcome", ("Outcome", "Count", "Share"), request_rows),
             *throughput,
             render_grid(
-                "Latency & SLA (ms)",
+                "Whole trace latency & SLA (ms)" if window else "Latency & SLA (ms)",
                 ("Metric", "Meaning", "N", "p50", "p90", "p95", "p99", "SLO", "p99 check"),
                 latency_rows,
             ),
