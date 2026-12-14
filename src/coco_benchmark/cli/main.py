@@ -58,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
+    ui = subparsers.add_parser("ui", help="view a run or results directory locally")
+    ui.add_argument("directory", type=Path, nargs="?", default=Path("results"))
+    ui.add_argument("--port", type=int, default=0, help="loopback port (default: auto)")
+    ui.add_argument("--export", type=Path, help="write a standalone HTML snapshot instead")
     for command in ("verify", "report"):
         offline = subparsers.add_parser(command, help=f"{command} a saved run offline")
         offline.add_argument("directory", type=Path)
@@ -264,6 +268,11 @@ def main() -> int:
     try:
         if args.command is None:
             parser.print_help()
+            return 0
+        if args.command == "ui":
+            from coco_benchmark.ui.server import view
+
+            view(args.directory, args.port, args.export)
             return 0
         if args.command in ("verify", "report"):
             audit = inspect_run(args.directory)

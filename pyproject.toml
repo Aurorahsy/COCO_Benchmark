@@ -32,3 +32,6 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.setuptools.package-data]
+"coco_benchmark.ui" = ["*.html", "*.js", "*.css"]

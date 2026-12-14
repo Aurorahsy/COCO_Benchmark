@@ -89,6 +89,17 @@ coco-benchmark run openai-chat --api-url https://gateway.example.com/v1/chat/com
 
 默认输出为边界对齐的终端汇总表；自动化场景可以追加 `--output-format json`。TPOT 使用服务返回的 output token usage 计算，不使用 SSE chunk 数代替 token 数。
 
+## 浏览器报告
+
+在源码仓库内运行以下命令生成六组模拟结果，打开终端打印的本机地址即可查看。已有结果可直接使用第二条命令并替换目录。
+
+```bash
+python examples/demo_reports.py
+coco-benchmark ui results/viewer-demo
+```
+
+用 `coco-benchmark ui results/viewer-demo --export report.html` 生成可独立打开的快照。详见[离线报告界面](docs/USAGE.md#离线报告界面)。
+
 ## 输出
 
 每次运行写入 `results/<run-id>/`：

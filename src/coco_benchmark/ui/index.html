@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>COCO Benchmark · 离线报告</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="frame line">
+  <div class="brand"><svg viewBox="0 0 34 34" width="32" height="32" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#425bea"/><path d="M8 23V16 M14 23V9 M20 23V14 M26 23V11" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg>COCO <span>Benchmark</span></div>
+  <div class="tools"><small id="local">本地只读</small><label>运行记录 <select id="runs" aria-label="运行记录"></select></label></div>
+</div></header>
+<main class="frame">
+  <div id="notice" role="status">正在核验运行证据…</div>
+  <div id="viewer" hidden>
+    <div class="line intro">
+      <div><div class="tools"><h1>压测报告</h1><span id="demo" class="sample">模拟数据</span></div><div id="meta"></div></div>
+      <div class="switch"><button id="window">测量窗</button><button id="trace">整轮</button></div>
+    </div>
+    <div class="line summary"><div id="badges" class="tools"></div><span id="scope"></span></div>
+    <section id="stats" class="card"></section>
+    <div class="panels">
+      <section class="card plot">
+        <div class="line"><h2>负载时间线</h2><div class="switch"><button id="rate">吞吐量</button><button id="busy">在途并发</button></div></div>
+        <div id="legend" class="tools"></div>
+        <div id="graph"><svg id="chart" role="img" aria-label="按相对时间聚合的负载曲线"></svg><div id="tip" hidden></div></div>
+        <div class="line range">
+          <div class="tools"><label for="from">计划时间</label><input id="from" type="number" min="0" step="any" aria-label="起始时间（毫秒）"> – <input id="to" type="number" min="0" step="any" aria-label="结束时间（毫秒）"> ms</div>
+          <button id="resetTime" class="link">恢复区间</button>
+        </div>
+        <small id="rangeHint">拖选图表筛选下方样本，概要与 SLA 保持不变。</small>
+      </section>
+      <section class="card distribution">
+        <div class="line"><h2>延迟分布</h2><small>单位 ms</small></div>
+        <div class="switch" id="quantile"><button>p50</button><button>p90</button><button>p95</button><button>p99</button></div>
+        <div id="bars"></div>
+        <small id="sampleCount"></small>
+      </section>
+    </div>
+    <section class="card records">
+      <div class="line"><div class="tools"><h2>请求明细</h2><span id="matches"></span></div><button class="link" id="reset">清除筛选</button></div>
+      <div class="tools filters">
+        <input id="query" type="search" placeholder="搜索请求 ID、链或错误分类" aria-label="搜索请求">
+        <select id="state" aria-label="请求状态"><option value="">所有状态</option><option value="pass">达标</option><option value="fail">超出门槛</option><option value="error">请求失败</option><option value="unknown">未知</option><option value="late">截止未完成</option></select>
+        <select id="length" aria-label="目标输入长度"></select><select id="cap" aria-label="输出预算"></select><select id="group" aria-label="前缀组"></select>
+      </div>
+      <div class="scroll"><table><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table></div>
+      <div class="line pager"><small>时间相对回放起点 · 点击请求查看事件</small><div class="tools"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></div>
+    </section>
+    <footer>COCO Benchmark　/　离线分析 · 时间精度以原始事件为准</footer>
+  </div>
+</main>
+<dialog id="info"><div class="line"><h2 id="title"></h2><button id="close" aria-label="关闭">×</button></div><div id="detail"></div></dialog>
+<script id="snapshot" type="application/json">/*SNAPSHOT*/</script>
+<script>/*SCRIPT*/</script>
+</body></html>

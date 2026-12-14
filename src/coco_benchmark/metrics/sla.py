@@ -75,25 +75,9 @@ def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict
         for q in (50, 90, 95, 99):
             result[f"{name}_p{q}_{unit}"] = _quantile(values, q / 100)
 
-    passed = unknown = 0
-    for x in ok:
-        checks = [(x.ttft_ms, slo.ttft_ms), (x.e2e_ms, slo.e2e_ms)]
-        if x.output_tokens != 1:
-            checks.append((x.tpot_ms, slo.tpot_ms))
-        if x.inter_output_count:
-            checks.append((x.inter_output_p99_ms, slo.inter_output_p99_ms))
-        if any(v is not None and v > limit for v, limit in checks):
-            continue
-        if slo.min_decode_tps is not None:
-            if x.decode_tps is not None and x.decode_tps < slo.min_decode_tps:
-                continue
-            if x.decode_tps is None:
-                unknown += 1
-                continue
-        if any(v is None for v, _ in checks):
-            unknown += 1
-        else:
-            passed += 1
+    decisions = [request_decision(x, slo) for x in ok]
+    passed = decisions.count("pass")
+    unknown = decisions.count("unknown")
     result["goodput_requests"] = passed
     result["goodput_unknown"] = unknown
     ratio = passed / len(items) if items else 0.0
@@ -118,3 +102,22 @@ def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict
         )
     result["window_checks"] = gates
     return result
+
+
+def request_decision(x: RequestMetricSummary, slo: SlaThresholds) -> str:
+    """Classify one request using the same rules for the viewer and joint goodput."""
+    if not x.success:
+        return "error"
+    checks = [(x.ttft_ms, slo.ttft_ms), (x.e2e_ms, slo.e2e_ms)]
+    if x.output_tokens != 1:
+        checks.append((x.tpot_ms, slo.tpot_ms))
+    if x.inter_output_count:
+        checks.append((x.inter_output_p99_ms, slo.inter_output_p99_ms))
+    if any(v is not None and v > limit for v, limit in checks):
+        return "fail"
+    if slo.min_decode_tps is not None:
+        if x.decode_tps is None:
+            return "unknown"
+        if x.decode_tps < slo.min_decode_tps:
+            return "fail"
+    return "unknown" if any(v is None for v, _ in checks) else "pass"
