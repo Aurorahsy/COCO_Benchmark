@@ -213,6 +213,10 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
     sla = aggregate_sla(items, slo)
     if replay.get("mode") == "threaded_waves":
         plan = SteadyPlan(**replay["steady"])
+        if plan.force_max != replay["output_budget"]["ignore_eos"] or replay["output_budget"][
+            "counts"
+        ] != {str(plan.max_output_tokens): plan.total}:
+            raise ValueError("inconsistent steady output budget")
         sla["steady"] = evaluate_waves(rows, plan, slo)
         sla["window_checks"]["steady"] = sla["steady"]["decision"]
     elif "steady" in replay or "steady" in receipt["sla"]:

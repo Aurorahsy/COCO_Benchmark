@@ -31,6 +31,7 @@ from coco_benchmark.metrics import (
     aggregate_sla,
     summarize_request,
 )
+from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.metrics.steady import SteadyPlan, evaluate_waves
 from coco_benchmark.metrics.throughput import aggregate_throughput
 from coco_benchmark.metrics.window import Observation, measure
@@ -75,6 +76,7 @@ class MvpRunner:
         window: MeasurementWindow | None = None,
         steady: SteadyPlan | None = None,
         lane_factory=None,
+        live: LiveMetrics | None = None,
     ) -> None:
         self._limits = ReplayLimits(
             max_in_flight,
@@ -82,6 +84,7 @@ class MvpRunner:
             max_prepared_bytes,
             max_in_flight_bytes,
         )
+        self._live = live
         self._steady = steady
         self._lane_factory = lane_factory
         if steady and (
@@ -198,6 +201,8 @@ class MvpRunner:
             dispatch_lags.append(lag_ms)
             response = self._adapter.finalize(events)
             summary = summarize_request(spec.request_id, attempt_id, events, response)
+            if self._live:
+                self._live.observe(events[-1], index, summary)
             record: dict[str, Any] = {
                 **to_primitive(summary),
                 "chain_id": spec.chain_id,
@@ -234,6 +239,8 @@ class MvpRunner:
         def consume(batch: list[tuple[ResponseEvent, int, Dispatch]]) -> list[bool]:
             event_rows, request_rows = [], []
             for event, index, dispatch in batch:
+                if self._live and event.event_type not in terminal_types:
+                    self._live.observe(event, index)
                 pending.setdefault(event.attempt_id, []).append(event)
                 if self._capture.sample == "minimal" and event.event_type in (
                     ResponseEventType.TEXT_DELTA,

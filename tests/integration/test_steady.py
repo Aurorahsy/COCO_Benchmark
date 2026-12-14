@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import threading
+import time
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -60,13 +61,18 @@ def test_studio_preview_alias_and_ticket(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         app.post("/execute", {"ticket": "invalid"})
 
-    async def fake(exp, specs, key):
+    async def fake(exp, specs, key, *, live):
         assert len(specs) == 8 and key == "fake"
         return {"run_id": "abc", "decision": "unknown"}
 
     monkeypatch.setattr("coco_benchmark.ui.studio.execute", fake)
     args = {"ticket": saved["ticket"], "key": "fake"}
-    assert app.post("/execute", args)["index"] == 0
+    assert app.post("/execute", args)["state"] == "running"
+    for _ in range(100):
+        if app.post("/status", {})["state"] == "finished":
+            break
+        time.sleep(0.01)
+    assert app.post("/status", {})["index"] == 0
     with pytest.raises(ValueError):
         app.post("/execute", args)
     errors = []

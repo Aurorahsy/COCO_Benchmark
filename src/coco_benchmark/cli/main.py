@@ -59,17 +59,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
     studio = subparsers.add_parser("studio", help="configure and launch steady runs locally")
+    studio.add_argument(
+        "--follow-run", help="watch an existing steady run ID in the output directory"
+    )
     studio.add_argument("--port", type=int, default=0)
     studio.add_argument("--output-dir", type=Path, default=Path("results"))
     preset = subparsers.add_parser("presets", help="list, search or copy steady YAML presets")
     preset.add_argument("query", nargs="?", default="")
     preset.add_argument("--save", type=Path)
+    preset.add_argument(
+        "--import", dest="import_path", type=Path, help="import a portable YAML with --name"
+    )
+    preset.add_argument("--name", help="local template name")
+    keys = subparsers.add_parser("keys", help="manage endpoint-bound OS credentials")
+    keys.add_argument("action", choices=("list", "save", "remove"), nargs="?", default="list")
+    keys.add_argument("name", nargs="?")
+    url = keys.add_mutually_exclusive_group()
+    url.add_argument("--endpoint")
+    url.add_argument("--api-url")
     steady = subparsers.add_parser("steady", help="preview or run synchronized cache workloads")
     steady.add_argument("preset", nargs="?")
     steady.add_argument("--config", type=Path)
     steady.add_argument("--model")
     steady.add_argument("--endpoint")
     steady.add_argument("--alias", help="saved tokenizer alias")
+    steady.add_argument("--key-profile", help="named OS credential")
+    steady.add_argument("--save-template", metavar="NAME", help="save a reusable local plan")
+    steady.add_argument("--concurrency", type=int)
+    steady.add_argument("--max-output-tokens", type=int)
+    size = steady.add_mutually_exclusive_group()
+    size.add_argument("--total-requests", type=int, help="total including one warm-up per lane")
+    size.add_argument("--rounds", type=int, help="complete measurement waves")
+    steady.add_argument(
+        "--force-max",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="request ignore_eos and verify exact usage",
+    )
     steady.add_argument("--execute", action="store_true", help="send inference requests")
     ui = subparsers.add_parser("ui", help="view a run or results directory locally")
     ui.add_argument("directory", type=Path, nargs="?", default=Path("results"))
@@ -285,9 +311,9 @@ def main() -> int:
         if args.command == "studio":
             from coco_benchmark.ui.server import view
 
-            view(args.output_dir, args.port, None, studio=True)
+            view(args.output_dir, args.port, None, studio=True, follow_run=args.follow_run)
             return 0
-        if args.command in ("presets", "steady"):
+        if args.command in ("presets", "steady", "keys"):
             from coco_benchmark.steady import cli
 
             return cli(args)

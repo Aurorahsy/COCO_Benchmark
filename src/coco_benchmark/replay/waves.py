@@ -50,7 +50,10 @@ class WaveScheduler:
 
     def batches(self):
         for start in range(0, self.plan.total, self.plan.concurrency):
-            batch = [(i, self.compile_one(i)) for i in range(start, start + self.plan.concurrency)]
+            batch = [
+                (i, self.compile_one(i))
+                for i in range(start, min(start + self.plan.concurrency, self.plan.total))
+            ]
             size = sum(len(req.encoded_body) for _, req in batch)
             if size > min(self.limits.prepared_bytes, self.limits.in_flight_bytes):
                 raise ValueError("wave exceeds replay byte limit")
@@ -66,7 +69,9 @@ class WaveScheduler:
             for batch, _ in self.batches():
                 release = perf_counter_ns()
                 pending = []
-                for depth, (lane, (i, req)) in enumerate(zip(lanes, batch, strict=True)):
+                for depth, (lane, (i, req)) in enumerate(
+                    zip(lanes[: len(batch)], batch, strict=True)
+                ):
                     dispatch = Dispatch(release, perf_counter_ns(), len(batch) - depth - 1, 0)
                     pending.append(lane.submit(send(i, req, dispatch, lane.adapter)))
                 await asyncio.gather(*pending)

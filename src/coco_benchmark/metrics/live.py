@@ -1,0 +1,109 @@
+"""Small thread-safe aggregates. No network, raw messages or UI I/O in the consumer."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from threading import Lock
+from time import perf_counter_ns
+
+from coco_benchmark.domain.response import ResponseEventType as Event
+
+
+class LiveMetrics:
+    def __init__(self, plan):
+        self.plan = plan
+        self.lock = Lock()
+        self.origin = self.end = None
+        self.active = {}
+        self.peak = self.wave = self.done = self.failed = 0
+        self.ttft_sum = self.tpot_sum = self.output = 0
+        self.firsts = self.decodes = self.usage = 0
+
+    def observe(self, event, index, summary=None):
+        kind = event.event_type
+        if (
+            kind
+            not in (
+                Event.ATTEMPT_STARTED,
+                Event.CHUNK_RECEIVED,
+                Event.TEXT_DELTA,
+                Event.TOOL_CALL_DELTA,
+                Event.REASONING_DELTA,
+                Event.TOKEN_EMITTED,
+            )
+            and summary is None
+        ):
+            return
+        now = event.client_monotonic_ns
+        with self.lock:
+            if kind == Event.ATTEMPT_STARTED:
+                self.origin = now if self.origin is None else min(now, self.origin)
+                self.active[index] = (now, None)
+                self.wave = max(self.wave, index // self.plan.concurrency)
+                self.peak = max(self.peak, len(self.active))
+            elif summary is not None:
+                self.active.pop(index, None)
+                self.done += 1
+                self.end = max(self.end or 0, now)
+                if not summary.success:
+                    self.failed += 1
+                else:
+                    if summary.output_tokens is not None:
+                        self.output += summary.output_tokens
+                        self.usage += 1
+                    if summary.tpot_ms is not None:
+                        self.decodes += 1
+                        self.tpot_sum += summary.tpot_ms
+            elif self.active.get(index) is not None:
+                start, chunk = self.active[index]
+                if kind == Event.CHUNK_RECEIVED:
+                    self.active[index] = (start, now)
+                else:
+                    self.ttft_sum += ((chunk or now) - start) / 1e6
+                    self.firsts += 1
+                    self.active[index] = None
+
+    def snapshot(self):
+        with self.lock:
+            end = self.end if self.done == self.plan.total else perf_counter_ns()
+            elapsed = max(0, end - self.origin) / 1e9 if self.origin is not None else 0
+            return {
+                "total": self.plan.total,
+                "done": self.done,
+                "failed": self.failed,
+                "wave": self.wave,
+                "rounds": self.plan.rounds,
+                "elapsed": elapsed,
+                "active": len(self.active),
+                "peak": self.peak,
+                "concurrency": self.plan.concurrency,
+                "ttft_ms": self.ttft_sum / self.firsts if self.firsts else None,
+                "tpot_ms": self.tpot_sum / self.decodes if self.decodes else None,
+                "output_tps": self.output / elapsed if elapsed and self.usage else None,
+                "completed_qps": self.done / elapsed if elapsed else None,
+                "firsts": self.firsts,
+                "decodes": self.decodes,
+                "usage": self.usage,
+            }
+
+    def print_progress(self):
+        s = self.snapshot()
+        phase = f"测量 {s['wave']}/{s['rounds']}" if s["wave"] else "预热"
+
+        def metric(k):
+            return "—" if s[k] is None else f"{s[k]:.2f}"
+
+        print(
+            f"[{phase}] 完成 {s['done']}/{s['total']} 失败 {s['failed']} "
+            f"在途 {s['active']}/{s['concurrency']} TTFT {metric('ttft_ms')} ms "
+            f"TPOT {metric('tpot_ms')} ms 输出 TPS {metric('output_tps')} "
+            f"耗时 {s['elapsed']:.1f}s",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    async def watch(self):
+        while True:
+            self.print_progress()
+            await asyncio.sleep(1)

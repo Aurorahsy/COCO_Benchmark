@@ -80,10 +80,11 @@ function switchScope(useWindow){
   if(steady){
     const t=view.cache_target, line=el("div",null,"tools");
     line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,"单请求 SLA "+statusText[steady.sla]));
+    if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     const detail=el("details");
     detail.append(el("summary",t.concurrency+" 线程 × "+steady.waves.length+" 轮　·　首轮预热"+(steady.warmup_ok?"成功":"失败")+"，下方整轮指标含预热。展开逐轮结果"));
-    for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" 轮　缓存达标 "+w.hits+"/"+t.concurrency+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
+    for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" 轮　缓存达标 "+w.hits+"/"+(w.size??t.concurrency)+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
     box.append(detail);
   }
   $("stats").replaceChildren();

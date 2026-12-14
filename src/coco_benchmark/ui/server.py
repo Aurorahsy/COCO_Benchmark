@@ -19,7 +19,7 @@ def _page(snapshot=None) -> bytes:
     return html.replace("/*SNAPSHOT*/", encoded).encode()
 
 
-def serve(root: Path, port: int, *, studio=False) -> ThreadingHTTPServer:
+def serve(root: Path, port: int, *, studio=False, follow_run=None) -> ThreadingHTTPServer:
     app = None
     if studio:
         from .studio import Studio, studio_page
@@ -33,7 +33,7 @@ def serve(root: Path, port: int, *, studio=False) -> ThreadingHTTPServer:
             if p.is_dir() and not p.is_symlink() and (p / "receipt.json").is_file()
         ]
         paths.sort(key=lambda p: (p / "receipt.json").lstat().st_mtime_ns, reverse=True)
-        app = Studio(root, paths)
+        app = Studio(root, paths, follow_run=follow_run)
         home = studio_page()
     else:
         paths = directories(root)
@@ -113,7 +113,7 @@ def serve(root: Path, port: int, *, studio=False) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def view(root: Path, port: int, export: Path | None, *, studio=False) -> None:
+def view(root: Path, port: int, export: Path | None, *, studio=False, follow_run=None) -> None:
     if export:
         if export.suffix.lower() != ".html":
             raise ValueError("--export requires a new .html file")
@@ -130,7 +130,7 @@ def view(root: Path, port: int, export: Path | None, *, studio=False) -> None:
         return
     if not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
-    with serve(root, port, studio=studio) as server:
+    with serve(root, port, studio=studio, follow_run=follow_run) as server:
         print(f"http://127.0.0.1:{server.server_port}/" + ("studio" if studio else ""), flush=True)
         try:
             server.serve_forever()

@@ -4,12 +4,18 @@ import asyncio
 import json
 from importlib.resources import files
 from secrets import token_urlsafe
-from threading import Lock
+from threading import Lock, Thread
+from uuid import uuid4
 
 import yaml
 
+from coco_benchmark.config.profiles import get_key, profiles, save_key, target_url, valid_key
 from coco_benchmark.config.steady import aliases, prepare, presets, save_alias
+from coco_benchmark.config.templates import import_yaml, portable, save_template
+from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.steady import build_waves, execute
+
+from .follow import FollowRun
 
 
 def studio_page():
@@ -23,13 +29,45 @@ def studio_page():
 
 
 class Studio:
-    def __init__(self, root, paths):
+    def __init__(self, root, paths, *, follow_run=None):
         self.root = root.resolve()
         self.paths = paths
+        self.follow = FollowRun(self.root, follow_run) if follow_run else None
         self.pending = None
         self.lock = Lock()
+        self.job = None
+        self.metrics = None
+
+    def status(self):
+        with self.lock:
+            if self.job is None:
+                if self.follow:
+                    try:
+                        return self.follow.status(self.paths)
+                    except (ValueError, TypeError, KeyError, OSError, OverflowError):
+                        self.follow = None
+                        return {"state": "idle", "message": "无法继续跟踪，请检查结果文件。"}
+                return {"state": "idle"}
+            return {**self.job, **self.metrics.snapshot()}
+
+    def run(self, exp, specs, key):
+        try:
+            result = asyncio.run(execute(exp, specs, key, live=self.metrics))
+            with self.lock:
+                self.paths.append(self.root / result["run_id"])
+                self.job.update(
+                    state="finished", index=len(self.paths) - 1, decision=result["decision"]
+                )
+        except Exception:  # noqa: BLE001 - only sanitized state is returned to the browser
+            with self.lock:
+                self.job.update(
+                    state="failed",
+                    message="执行中断，未生成已核验的报告。请检查本地结果目录与服务配置。",
+                )
 
     def post(self, route, body):
+        if route == "/status":
+            return self.status()
         if not self.lock.acquire(blocking=False):
             raise ValueError("已有任务正在处理，请稍后再试")
         try:
@@ -41,16 +79,21 @@ class Studio:
         if not isinstance(body, dict):
             raise TypeError("invalid request")
         if route == "/options":
-            return {"presets": presets(), "aliases": aliases()}
+            return {"presets": presets(), "aliases": aliases(), "profiles": profiles()}
+        if self.job and self.job["state"] == "running":
+            raise ValueError("已有压测正在进行，请等待完成")
+        if route == "/import":
+            return import_yaml(body["yaml"])
+        if route == "/template":
+            return save_template(body["name"], body["config"])
+        if route == "/key":
+            save_key(body["name"], target_url(body["target"]), body["key"])
+            return profiles()
         if route == "/alias":
             return save_alias(body["name"], body["repo"])
         if route == "/preview":
             self.pending = None
-            if set(body) - {"endpoint", "api_url", "model", "tokenizer", "load", "context"}:
-                raise ValueError("invalid browser config")
-            tok = body["tokenizer"]
-            if not isinstance(tok, dict) or set(tok) - {"alias", "repo", "simple", "body_only"}:
-                raise ValueError("use a repository, saved alias or development tokenizer")
+            body = portable(body)
             exp = prepare({**body, "output_dir": str(self.root)})
             specs = build_waves(exp.plan, exp.tokenizer, exp.context)
             ticket = token_urlsafe(24)
@@ -58,32 +101,37 @@ class Studio:
             return dict(
                 **exp.preview(specs),
                 ticket=ticket,
-                yaml=yaml.safe_dump(
-                    {**body, "auth": {"prompt": True}}, allow_unicode=True, sort_keys=False
-                ),
+                yaml=yaml.safe_dump(body, allow_unicode=True, sort_keys=False),
             )
         if route == "/execute":
             if not self.pending or body.get("ticket") != self.pending[0]:
                 raise ValueError("预览已过期，请重新校验")
             _, exp, specs = self.pending
-            key = body.get("key")
-            if body.get("anonymous") is True:
+            if "profile" in exp.auth:
+                key = get_key(exp.auth["profile"], exp.preview()["endpoint"])
+            elif exp.auth.get("disabled"):
                 key = None
-            elif (
-                not isinstance(key, str)
-                or not key
-                or not key.isascii()
-                or not key.isprintable()
-                or any(c.isspace() for c in key)
-            ):
-                raise ValueError("请填写有效的 API Key 或选择匿名访问")
+            else:
+                key = valid_key(body.get("key"))
             self.pending = None
+            self.follow = None
+            self.metrics = LiveMetrics(exp.plan)
+            self.job = {
+                "job_id": uuid4().hex,
+                "state": "running",
+                "model": exp.model,
+                "input_tokens": exp.plan.input_tokens,
+                "max_output_tokens": exp.plan.max_output_tokens,
+                "force_max": exp.plan.force_max,
+            }
             try:
-                result = asyncio.run(execute(exp, specs, key))
-            except Exception:  # noqa: BLE001 - never expose backend details across HTTP
-                raise ValueError("执行中断，请检查本地结果目录与服务配置") from None
-            self.paths.append(self.root / result["run_id"])
-            return {"index": len(self.paths) - 1, "decision": result["decision"]}
+                Thread(
+                    target=self.run, args=(exp, specs, key), name="coco-studio-run", daemon=False
+                ).start()
+            except RuntimeError:
+                self.job = None
+                raise ValueError("无法启动任务，请重新校验") from None
+            return dict(self.job)
         raise ValueError("unknown action")
 
 
@@ -99,7 +147,7 @@ def handle_post(handler, studio):
         return
     try:
         size = int(handler.headers.get("Content-Length", "0"))
-        if not 0 < size <= 16384:
+        if not 0 < size <= 262144:
             raise ValueError("invalid request size")
         body = json.loads(handler.rfile.read(size))
         result = studio.post(handler.path, body)

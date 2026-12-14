@@ -62,6 +62,7 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
         prefix = None
         branches = set()
         wave = 0
+        last_wave = (plan.total - 1 - lane) // plan.concurrency
         for marker in words:
             # Use a distinct first suffix token even relative to earlier measured requests.
             # Some templates merge spaces or split numbers. Reject collisions before sending.
@@ -104,8 +105,8 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
                 )
             )
             wave += 1
-            if wave > plan.rounds:
+            if wave > last_wave:
                 break
-        if wave <= plan.rounds:
+        if wave <= last_wave:
             raise ValueError(f"only {wave - 1} distinct rounds available; reduce rounds")
     return sorted(specs, key=lambda r: r.request_id)

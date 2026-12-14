@@ -21,7 +21,7 @@ COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能
 
 ## 安装
 
-先进入包含 `pyproject.toml` 的代码仓库目录。以下命令使用 Python 3.11 或更高版本。已有可用的 `.venv` 时，直接激活即可，无需重新安装。
+先进入包含 `pyproject.toml` 的代码仓库目录。以下命令使用 Python 3.11 或更高版本。已有可用的 `.venv` 时，直接激活即可。从旧版升级请先执行一次 `uv pip install --python .venv -e '.[tokenizers]'` 补齐系统凭据库依赖，等原任务结束后再重启工作台。
 
 ### 已有项目环境
 
@@ -73,13 +73,20 @@ coco-benchmark steady smoke
 coco-benchmark studio
 ```
 
-1. 右上角选择预设。首次离线试用可选「离线演练」，点击「校验并预览」即可。开发词表适合验证流程。需要真实模板时先按[安装指南](#安装)装好分词依赖。
+1. 选择「已有模板」，或点击「新建」「导入 YAML」。第一次离线试用可选「离线演练」并点击「校验并预览」。需要真实模板时先按[安装指南](#安装)装好分词依赖。
 2. 填写标准服务地址或完整 POST 地址、模型名。默认地址为[硅基流动](https://docs.siliconflow.cn/docs/api/chat-completions-post)的 `https://api.siliconflow.cn/v1`。模型名是可编辑示例，请按账户可用模型修改并匹配词表。
-3. 填写 Hugging Face 仓库首页链接或 `组织/模型`，也支持相同下载协议的 HTTPS 仓库。填写别名并保存后，下次可在「词表来源」直接选用。别名文件为启动目录下的 `.private/tokenizers.yaml`，只保存仓库地址，同名不同地址会被拒绝。
-4. 设置线程数、测量轮数、输入长度、输出上限、缓存目标和容差。带工具的请求可选「工具调用」预设，编辑工具定义和历史 JSON。预览会按完整模板逐条验证输入与前缀，使用远程仓库时可能下载分词文件。可下载 YAML 供 CLI 使用。
-5. 核对请求数、目标地址和输出预算，填写本次 API Key 或选择匿名，点击「开始压测」并确认。**启动会实际调用服务，可能计费。** 执行期间保持本地服务运行，结束后自动打开报告。历史结果用右上角「历史报告」查看，默认目录为 `results/`。
+3. 选择临时输入、常用密钥或匿名访问。要复用 API Key，填写后点击「保存为常用密钥」并命名。切换地址会清空临时密钥并要求重新选择认证。未主动保存的 Key 仅在启动时发送到本机后端。
+4. 填写 Hugging Face 仓库首页链接或 `组织/模型`，也支持相同下载协议的 HTTPS 仓库。填写别名并保存后，下次可在「词表来源」直接选用。别名文件为启动目录下的 `.private/tokenizers.yaml`。
+5. 设置并发线程、按总条数或测量轮数执行、输入长度、输出上限与策略、缓存目标和容差。右侧会显示预热、测量、末轮和总输出预算。带工具时可选「工具调用」预设，编辑工具定义和历史 JSON。点击「另存为模板」可保留整套配置。
+6. 「校验并预览」会按完整模板逐条验证输入与前缀，远程仓库可能下载分词文件。预览不发推理请求，可下载 YAML 供 CLI 使用。核对目标、模型、请求量和预算后点击「开始压测」并确认。**启动会实际调用服务，可能计费。**
 
-预览不发送推理请求。API Key 仅在启动时传给本机后端，切换地址会清空。导出的 YAML 默认使用隐藏输入，包含所填工具历史，不含密钥。仅使用可信端点和仓库，导出或分享前检查输入与原始回执中的敏感内容。
+### 刷新和查看运行进度
+
+保持工作台进程运行，刷新或重新打开同一端口的 `/studio` 会直接显示当前任务。页面每秒更新，断线自动重连，不会重复发压。关闭浏览器不会停止任务。完成后点击「查看完整报告」，或从「历史报告」进入。默认结果目录为 `results/`。
+
+- 面板显示预热或测量轮次、完成和失败数、实时在途与峰值、平均 TTFT、平均 TPOT、输出 TPS 和完成 QPS。曲线保留本次打开页面后最近 60 个采样点。累计指标包括预热，缺样本显示「—」。
+- TTFT 以首个文本、推理或工具增量所在分片为准。TPOT 统计成功且有有效输出用量的请求。输出 TPS 为成功结束请求的已知输出 token 总量除以运行秒数，完成 QPS 包括失败请求。流尚未结束时 TPS 可能滞后。
+- 若另一个本机进程正在运行稳态压测，可用 `coco-benchmark studio --port 8733 --output-dir results --follow-run <运行目录的 UUID>` 只读跟踪。保留原进程。该模式按已落盘的事件和请求摘要更新，TTFT 仅覆盖已结束请求，可能有写盘延迟，总量以最终报告为准。无法从日志恢复已停止的执行进程。
 
 ## CLI 快速指南
 
@@ -103,6 +110,31 @@ coco-benchmark steady --config bench.yaml
 | parallel | 8 × 10 | 4096 输入，90% 前缀，含预热共 88 次请求 |
 | tools | 2 × 3 | 工具 Schema、历史函数调用 JSON、工具结果一同计数 |
 
+### 保存并复用模板与密钥
+
+Web 和 CLI 在同一启动目录下共享模板、词表别名和常用密钥名称。以下示例先保存配置，再进行预览，不发送推理请求。
+
+```bash
+coco-benchmark steady smoke --concurrency 2 --total-requests 7 --max-output-tokens 32 --force-max --save-template quick7
+coco-benchmark steady quick7
+coco-benchmark steady quick7 --rounds 2 --no-force-max
+coco-benchmark presets quick7 --save quick7.yaml
+coco-benchmark presets --import quick7.yaml --name imported7
+```
+
+`--save-template` 单独使用只保存配置。自定义模板写入 `.private/templates/`，不会覆盖同名模板。导入或分享前请检查工具与历史内容。共享模板支持仓库、别名或开发词表，不读取本地路径、环境变量或密钥文件。高级配置可直接用 `steady --config`。
+
+```bash
+coco-benchmark keys save qa --endpoint https://api.siliconflow.cn/v1
+coco-benchmark keys list
+coco-benchmark steady silicon --key-profile qa --save-template qa-silicon
+coco-benchmark steady qa-silicon
+```
+
+保存时在终端隐藏输入密钥。自定义完整 POST 地址可用 `keys save qa --api-url URL`。删除用 `coco-benchmark keys remove qa`，引用该名称的模板需要重新配置。Key 仅写入 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。系统凭据库不可用时请输入临时密钥。元数据目录 `.private/keys/` 仅保存随机标识和绑定地址，模板只存名称。切换到不同的最终 POST 地址会拒绝复用密钥。
+
+### 正式运行
+
 确认目标和费用后加 `--execute` 正式调用。下面三种方式任选一种。复用 Web 别名时在同一目录启动 CLI，并将 qwen7b 替换为已保存的名称。
 
 ```bash
@@ -111,7 +143,7 @@ coco-benchmark steady --config bench.yaml --execute
 coco-benchmark steady silicon --alias qwen7b --model Qwen/Qwen2.5-7B-Instruct --execute
 ```
 
-可用 `--endpoint` 临时修改标准地址，修改后会重新提示输入密钥。退出码 0 表示预览成功或稳态通过，1 表示未达标，2 表示配置或运行错误，3 表示缺少判定证据。执行结束打印结果路径，可用 `coco-benchmark ui results` 查看，或用 `coco-benchmark verify results/<run-id>` 离线核验。
+执行期间每秒向标准错误打印轮次、完成数、失败数、在途数、TTFT、TPOT、输出 TPS 和耗时。可用 `--endpoint` 临时修改标准地址，修改后需重新输入密钥或显式指定匹配的 `--key-profile`。退出码 0 表示预览成功或稳态通过，1 表示未达标，2 表示配置或运行错误，3 表示缺少判定证据。执行结束打印结果路径，可用 `coco-benchmark ui results` 查看，或用 `coco-benchmark verify results/<run-id>` 离线核验。
 
 ### 自定义 YAML
 
@@ -127,7 +159,8 @@ tokenizer:
   cache_dir: ./.private/hub
 load:
   concurrency: 2
-  rounds: 3
+  total_requests: 8
+  force_max: false
   input_tokens: 1024
   max_output_tokens: 64
   ratio: 0.75
@@ -136,7 +169,9 @@ load:
 
 - 自定义推理路由用 `api_url` 替换顶层 `endpoint`。词表的 `tokenizer.endpoint` 可独立指向兼容镜像。远程模式使用 [Hub 文件下载](https://huggingface.co/docs/huggingface_hub/en/package_reference/file_download)白名单，不下载模型权重，不执行远程代码。私有仓库可先准备本地文件。
 - 将整个 tokenizer 段替换为 `tokenizer: {path: ./models/qwen}` 可离线加载目录，或使用 `tokenizer: {alias: qwen7b}`。只有 tokenizer.json 时可用 `tokenizer: {path: ./tokenizer.json, body_only: true}`，仅统计单条正文，缺少模板开销，禁用工具历史。路径相对 YAML 所在目录解析，支持绝对路径。
-- 认证四选一，支持 `{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
+- `load.total_requests` 含每线程一次预热，须大于并发数。2 线程共 7 条为 2 条预热、5 条测量，最后一轮只发 1 条。也可改为 `rounds: 3`，表示 3 个完整测量轮次。最多 128 线程、999 个测量轮次、20,000 条请求，计划输入总量不超过 16,777,216 tokens。
+- `load.force_max` 默认关闭，允许提前结束。开启后发送 `ignore_eos: true`，需服务端支持，可能增加费用。每条请求含预热均核对 `completion_tokens`，不等于上限则失败，缺用量记未知，不自动降级或补发。
+- 认证五选一，支持 `{profile: qa}`、`{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
 - 工具上下文可参考 [tools.yaml](src/coco_benchmark/config/presets/tools.yaml)。`context.tools` 和 `context.history` 一起参与模板计数。历史调用保留函数名、JSON 参数和关联 ID。工具结果用字符串传入。工作台只回放历史，不执行工具。旧渐进链同样支持 `dataset.assets.history`。
 
 ### 缺少聊天模板怎么办
@@ -153,7 +188,7 @@ load:
 每个线程使用独立 HTTP 会话，先预热一个前缀。全组完成上一轮后才发下一轮。按完整输入 token 校验，每条测量请求与本线程之前任一条的最长公共前缀都等于目标长度，各线程前缀不同。每次新建计划会更换前缀标识，降低跨实验复用。若模板、长度或可用分叉词不满足条件，预览会拒绝发压。
 
 - 构造前缀只代表可复用量。实测按单请求 `usage.prompt_tokens_details.cached_tokens / usage.prompt_tokens` 计算。75% ± 2 个百分点意味着每条均须在 73% 至 77% 之间。50% 和 100% 即使均值为 75%，该轮仍失败。没有可信用量时标未知。路由、缓存淘汰、分块和服务端模板均会影响实际结果。
-- 首轮只要求预热请求成功。测量阶段逐条检查缓存和单请求 SLA。任一明确失败优先，缺证据时不判通过。整轮吞吐包含预热。各轮可查看命中范围、达标数、缺失数和发起时间差。同步轮次受最慢请求影响，固定 RPS 回放仍使用下方原有流程。
+- 首轮要求预热请求成功，开启强制输出时也检查长度。测量阶段逐条检查缓存和单请求 SLA。任一明确失败优先，缺证据时不判通过。整轮吞吐包含预热。各轮可查看命中范围、达标数、缺失数和发起时间差。同步轮次受最慢请求影响，固定 RPS 回放仍使用下方原有流程。
 - `context_delta_tokens` 为完整输入减去仅保留当前用户正文的模板计数，展示所有请求的最小和最大增量。它已包含在输入预算中。生成工具调用的输出用量采用服务端 `completion_tokens`，缺失时保留未知，不再叠加 JSON 或分片计数。明细另列合并后的工具调用个数。
 
 ## 数据集生成与原有 CLI 回放

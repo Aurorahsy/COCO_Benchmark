@@ -15,6 +15,7 @@ from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.workload.tokenization import HuggingFaceTokenizer, SimpleTokenizer
 
 from .connection import normalize_endpoint
+from .profiles import TEMPLATE_DIR, check_profile, validate_name
 
 SILICON = "https://api.siliconflow.cn/v1"
 HUB = "https://huggingface.co"
@@ -33,6 +34,20 @@ def presets(query=""):
                 in (name + " " + raw["description"] + " " + raw["model"]).casefold()
             ):
                 items[name] = raw
+    from .templates import import_yaml
+
+    for p in sorted(TEMPLATE_DIR.glob("*.yaml")):
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            name = validate_name(p.stem)
+            raw = import_yaml(p.read_text("utf-8"))
+        except (OSError, ValueError, TypeError, RecursionError):
+            # A damaged local file must not hide the other presets.
+            continue
+        raw["description"] = name
+        if name not in items and query.casefold() in (name + " " + raw["model"]).casefold():
+            items[name] = raw
     return items
 
 
@@ -244,10 +259,12 @@ def prepare(raw, base=Path(".")):
     if (
         not isinstance(auth, dict)
         or len(auth) != 1
-        or set(auth) - {"env", "file", "prompt", "disabled"}
+        or set(auth) - {"env", "file", "prompt", "disabled", "profile"}
     ):
-        raise ValueError("choose auth.env, file, prompt or disabled")
-    if "file" in auth:
+        raise ValueError("choose auth.env, file, prompt, profile or disabled")
+    if "profile" in auth:
+        check_profile(auth["profile"], endpoint if exact else endpoint + "/v1/chat/completions")
+    elif "file" in auth:
         auth = {"file": _path(base, auth["file"])}
     elif "env" in auth:
         if not isinstance(auth["env"], str) or not auth["env"]:

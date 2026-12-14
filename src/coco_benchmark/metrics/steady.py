@@ -10,13 +10,29 @@ from .window import Observation
 @dataclass(frozen=True)
 class SteadyPlan:
     concurrency: int = 2
-    rounds: int = 3
+    rounds: int | None = None
     input_tokens: int = 512
     max_output_tokens: int = 32
     ratio: float = 0.75
     tolerance: float = 0.02
 
+    total_requests: int | None = None
+    force_max: bool = False
+
     def __post_init__(self):
+        if type(self.force_max) is not bool:
+            raise ValueError("force_max must be boolean")
+        if type(self.concurrency) is not int or self.concurrency < 1:
+            raise ValueError("concurrency must be a positive integer")
+        if self.total_requests is not None:
+            if type(self.total_requests) is not int or self.total_requests <= self.concurrency:
+                raise ValueError("总条数须大于并发数，至少保留一条测量请求。")
+            rounds = (self.total_requests - 1) // self.concurrency
+            if self.rounds is not None and (type(self.rounds) is not int or self.rounds != rounds):
+                raise ValueError("total_requests conflicts with rounds")
+            object.__setattr__(self, "rounds", rounds)
+        elif self.rounds is None:
+            object.__setattr__(self, "rounds", 3)
         for name, limit in (
             ("concurrency", 128),
             ("rounds", 999),
@@ -43,7 +59,10 @@ class SteadyPlan:
 
     @property
     def total(self):
-        return self.concurrency * (1 + self.rounds)
+        return self.total_requests or self.concurrency * (1 + self.rounds)
+
+    def wave_size(self, index):
+        return min(self.concurrency, self.total - index * self.concurrency)
 
     def matches(self, cached, total):
         return abs(Fraction(cached, total) - Fraction(str(self.ratio))) <= Fraction(
@@ -72,7 +91,7 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
     previous = 0
     ratios = []
     for i in range(plan.rounds + 1):
-        cohort = [by_id[f"w{i:03d}-lane{lane:03d}"] for lane in range(plan.concurrency)]
+        cohort = [by_id[f"w{i:03d}-lane{lane:03d}"] for lane in range(plan.wave_size(i))]
         if min(r.started for r in cohort) < previous:
             raise ValueError("steady waves overlap")
         previous = max(r.terminal for r in cohort)
@@ -90,6 +109,7 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
         waves.append(
             {
                 "wave": i,
+                **({"size": len(cohort)} if plan.total_requests is not None else {}),
                 "cache": _all(cache),
                 "sla": _all(["fail" if v == "error" else v for v in latency]),
                 "hits": cache.count("pass"),
@@ -101,11 +121,23 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
         )
     cache = _all([w["cache"] for w in waves])
     latency = _all([w["sla"] for w in waves])
+    output = {}
+    if plan.force_max:
+        missing = sum(r.summary.output_tokens is None for r in rows)
+        mismatch = sum(r.summary.output_tokens not in (None, plan.max_output_tokens) for r in rows)
+        output = {
+            "forced_output": "fail" if mismatch else "unknown" if missing else "pass",
+            "output_mismatch": mismatch,
+            "output_unknown": missing,
+        }
     return {
+        **output,
         "warmup_ok": warmed,
         "cache": cache,
         "sla": latency,
-        "decision": _all([cache, latency, "pass" if warmed else "fail"]),
+        "decision": _all(
+            [cache, latency, output.get("forced_output", "pass"), "pass" if warmed else "fail"]
+        ),
         "observed": len(ratios),
         "low": min(ratios, default=None),
         "high": max(ratios, default=None),
