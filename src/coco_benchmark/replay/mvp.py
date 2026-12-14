@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from contextlib import ExitStack, closing
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter_ns
@@ -11,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from coco_benchmark.domain.common import content_hash, to_primitive
-from coco_benchmark.domain.response import ResponseEvent
+from coco_benchmark.domain.response import ResponseEvent, ResponseEventType
 from coco_benchmark.domain.run import (
     ArtifactReference,
     BenchmarkRunReceipt,
@@ -28,6 +29,7 @@ from coco_benchmark.metrics import (
 )
 from coco_benchmark.metrics.throughput import aggregate_throughput
 from coco_benchmark.protocols.base import AttemptContext, CompiledRequest, ProtocolAdapter
+from coco_benchmark.telemetry.pipeline import BatchPipeline, CaptureConfig, JsonlArtifact
 
 from .arrivals import ArrivalPlan
 from .assembly import ReplayLimits, RuntimeTarget, assemble_request
@@ -62,6 +64,7 @@ class MvpRunner:
         max_prepared_bytes: int = 256 * 1024**2,
         max_in_flight_bytes: int = 256 * 1024**2,
         wait_for_parent: bool = False,
+        capture: CaptureConfig | None = None,
     ) -> None:
         self._limits = ReplayLimits(
             max_in_flight,
@@ -69,6 +72,7 @@ class MvpRunner:
             max_prepared_bytes,
             max_in_flight_bytes,
         )
+        self._capture = capture or CaptureConfig()
         self._wait_for_parent = wait_for_parent
         self._adapter = adapter
         self._target = target
@@ -101,22 +105,21 @@ class MvpRunner:
             ArrivalPlan(requests, self._wait_for_parent), self._limits, compile_one
         )
         scheduler.preflight()
-        if on_prepared:
-            on_prepared()
         spans: list[tuple[int, int]] = []
         dispatch_lags: list[float] = []
-        event_handle = events_path.open("w", encoding="utf-8")
-        request_handle = requests_path.open("w", encoding="utf-8")
+        terminal_types = {
+            ResponseEventType.STREAM_CLOSED,
+            ResponseEventType.ATTEMPT_ERROR,
+            ResponseEventType.ATTEMPT_CANCELLED,
+        }
+        pending: dict[str, list[ResponseEvent]] = {}
         completed = 0
         succeeded = 0
 
         summaries: list[RequestMetricSummary] = []
 
         async def execute_one(index: int, compiled: CompiledRequest, dispatch: Dispatch) -> int:
-            nonlocal completed, succeeded
-            ready_ns, acquired_ns = dispatch.eligible_ns, dispatch.acquired_ns
             spec = requests[index]
-            target_ns = start_ns + spec.arrival_offset_ms * 1_000_000
             attempt_id = f"{spec.request_id}:1"
             context = AttemptContext(
                 actual_run_id,
@@ -124,10 +127,34 @@ class MvpRunner:
                 attempt_id,
                 self._target.endpoint,
             )
-            events: list[ResponseEvent] = []
+            terminal = None
+            sequence = 0
             async for event in self._adapter.execute(compiled, context):
-                events.append(event)
-                event_handle.write(json.dumps(to_primitive(event), ensure_ascii=False) + "\n")
+                if (event.run_id, event.request_id, event.attempt_id) != (
+                    actual_run_id,
+                    spec.request_id,
+                    attempt_id,
+                ):
+                    raise ValueError(f"event identity mismatch for {attempt_id}")
+                if event.sequence_no != sequence or terminal is not None:
+                    raise ValueError(
+                        f"event sequence gap or duplicate for {attempt_id} at {sequence}"
+                    )
+                if (sequence == 0) != (event.event_type is ResponseEventType.ATTEMPT_STARTED):
+                    raise ValueError(f"invalid attempt start for {attempt_id}")
+                sequence += 1
+                if event.event_type in terminal_types:
+                    terminal = event.client_monotonic_ns
+                await pipeline.put((event, index, dispatch))
+            if terminal is None:
+                raise ValueError(f"missing terminal event for {attempt_id}")
+            return terminal
+
+        def summarize(index: int, dispatch: Dispatch, events: list[ResponseEvent]) -> dict:
+            spec = requests[index]
+            ready_ns, acquired_ns = dispatch.eligible_ns, dispatch.acquired_ns
+            target_ns = start_ns + spec.arrival_offset_ms * 1_000_000
+            attempt_id = events[0].attempt_id
             sent_ns = events[0].client_monotonic_ns
             spans.append((sent_ns, events[-1].client_monotonic_ns))
             lag_ms = max(0, sent_ns - target_ns) / 1_000_000
@@ -153,21 +180,50 @@ class MvpRunner:
                 "dispatch_lag_ms": lag_ms,
                 "workload_tags": dict(spec.workload_tags),
             }
-            request_handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            summaries.append(summary)
+            return record
+
+        def consume(batch: list[tuple[ResponseEvent, int, Dispatch]]) -> list[bool]:
+            event_rows, request_rows = [], []
+            for event, index, dispatch in batch:
+                pending.setdefault(event.attempt_id, []).append(event)
+                if self._capture.sample == "minimal" and event.event_type in (
+                    ResponseEventType.TEXT_DELTA,
+                    ResponseEventType.REASONING_DELTA,
+                    ResponseEventType.TOOL_CALL_DELTA,
+                    ResponseEventType.CHUNK_RECEIVED,
+                ):
+                    event = replace(event, payload={})
+                event_rows.append(to_primitive(event))
+                if event.event_type in terminal_types:
+                    request_rows.append(summarize(index, dispatch, pending.pop(event.attempt_id)))
+            event_file.write(event_rows)
+            request_file.write(request_rows)
+            return [row["success"] for row in request_rows]
+
+        def progress(success: bool) -> None:
+            nonlocal completed, succeeded
             completed += 1
-            succeeded += int(summary.success)
+            succeeded += int(success)
             if self._progress_callback:
                 self._progress_callback(completed, len(requests), succeeded, completed - succeeded)
-            summaries.append(summary)
-            return events[-1].client_monotonic_ns
 
-        started_at = datetime.now(UTC).isoformat()
-        start_ns = perf_counter_ns()
-        try:
-            scheduler_stats = await scheduler.run(start_ns, execute_one)
-        finally:
-            event_handle.close()
-            request_handle.close()
+        pipeline = BatchPipeline(self._capture, consume, progress)
+        with ExitStack() as files:
+            receipt_path = self._output_directory / "receipt.json"
+            if receipt_path.exists():
+                raise ValueError("output already contains a receipt, select a new run ID")
+            event_file = JsonlArtifact(events_path)
+            files.enter_context(closing(event_file.handle))
+            request_file = JsonlArtifact(requests_path)
+            files.enter_context(closing(request_file.handle))
+            if on_prepared:
+                on_prepared()
+            started_at = datetime.now(UTC).isoformat()
+            start_ns = perf_counter_ns()
+            scheduler_stats = await pipeline.run(scheduler.run(start_ns, execute_one))
+        if pending or completed != len(requests) or pipeline.accepted != event_file.records:
+            raise ValueError("incomplete telemetry, refusing to publish receipt")
         finished_at = datetime.now(UTC).isoformat()
         duration_ns = max(end for _, end in spans) - start_ns
         duration_ms = duration_ns / 1_000_000
@@ -222,18 +278,13 @@ class MvpRunner:
         ):
             status = RunStatus.DEGRADED
         lifecycle.transition(status)
-        artifacts = tuple(
+        run_path = self._output_directory / "run.json"
+        artifacts = (
+            event_file.reference(),
+            request_file.reference(),
             ArtifactReference(
-                kind=kind,
-                path=path.name,
-                content_hash=content_hash(path.read_text(encoding="utf-8")),
-                records=records,
-            )
-            for kind, path, records in (
-                ("events", events_path, len(events_path.read_text(encoding="utf-8").splitlines())),
-                ("requests", requests_path, len(summaries)),
-                ("run", self._output_directory / "run.json", 1),
-            )
+                "run", run_path.name, content_hash(run_path.read_text(encoding="utf-8")), 1
+            ),
         )
         receipt = BenchmarkRunReceipt(
             schema_version="1.0",
@@ -250,6 +301,7 @@ class MvpRunner:
                     "mode": "open_loop_trace",
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,
+                    "capture": to_primitive(self._capture),
                 },
                 evaluation=to_primitive(self._thresholds),
             ),
@@ -265,12 +317,14 @@ class MvpRunner:
             stability=stability,
             client_self_check=self_check,
             artifacts=artifacts,
+            warnings=("event_queue_backpressure",) if pipeline.blocks else (),
             metadata={
                 "status_history": lifecycle.history,
                 "trace_start_ns": start_ns,
                 "error_samples": error_samples,
                 **self._run_metadata,
                 "scheduler": scheduler_stats,
+                "telemetry": pipeline.stats(),
             },
         )
         (self._output_directory / "receipt.json").write_text(

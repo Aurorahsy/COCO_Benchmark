@@ -154,6 +154,7 @@ async def test_byte_limits_and_empty_inventory(tmp_path):
         data = stats(tmp_path)
         assert data["peak_prepared_bytes"] == data["peak_in_flight_bytes"] == size
         assert data["peak_prepared_count"] == 1
+        tmp_path = tmp_path / "no-candidates"
         runner = MvpRunner(adapter, TARGET, tmp_path, max_in_flight=1, candidates=0)
         await runner.run([spec("a"), spec("b")])
         assert stats(tmp_path)["stockouts"] == 1

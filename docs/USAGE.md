@@ -262,6 +262,15 @@ coco-benchmark run 127.0.0.1:8000 openai-chat --dataset datasets/generated/qa --
 - `requests.jsonl` 按客户端单调时钟记录计划、就绪、槽位分配、尝试开始、首输出和终止时间（纳秒）。`dispatch_lag_ms` 从计划到尝试开始，包含依赖等待、排队、缺货及协程启动延迟。`queue_wait_ms` 从就绪到分配槽位，扣除队首缺货等待，包含调度唤醒延迟。`prepared_depth_after_dispatch` 记录派发后剩余库存。
 - `receipt.json` 的 `input_contract.replay` 保存生效限制。`metadata.scheduler` 记录准备队列深度峰值、两类正文的字节峰值、缺货次数、缺货请求占比和累计等待毫秒。队首已到期且并发和字节均允许发送，但正文仍未就绪时计一次缺货。
 
+### 事件采集与写盘
+
+默认使用 `--event-sample full --event-queue-size 4096 --event-batch-size 128`。队列按事件条数限流，单个后台消费者按入队顺序处理，每批至多 128 条。活动请求的事件历史和单条事件大小另占内存。队列满时发送协程等待，回执 `warnings` 会标出 `event_queue_backpressure`。此时需检查客户端瓶颈，不能仅凭延迟判断服务容量。
+
+- `minimal` 保留事件序号、类型、时间、usage、结束原因和错误，清空分片、正文、推理和工具增量的 payload。在线指标仍使用完整事件。此模式无法离线还原答案或重新验证工具参数，也不保证错误信息中没有敏感内容。
+- `input_contract.replay.capture` 保存生效配置。`metadata.telemetry` 保存接收条数、队列高水位、批次数、阻塞次数及各生产者累计阻塞毫秒，累计值可能超过墙钟时间。
+- 取消时先停止生产，再排空已入队事件。事件标识、起止或序号异常、落盘失败均终止本轮，不发布回执。残留 JSONL 只供诊断。输出目录已有回执时请使用新的 `--run-id`。
+- 在仓库根目录运行 `python examples/compare_capture.py`，以独立进程比较相同的本地模拟流。200 条同时到达，最大并发 32，每条 16 个文本分片。派发速率按计时开始至最后一次尝试开始计算，CPU 时间覆盖整个 run，峰值 RSS 为进程级数值（macOS/Linux）。结果仅用于对照客户端开销。
+
 ### 产物清单
 
 每次运行写入 `results/<run-id>/`：

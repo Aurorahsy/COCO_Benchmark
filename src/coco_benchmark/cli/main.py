@@ -19,6 +19,7 @@ from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
 from coco_benchmark.metrics import SlaThresholds
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
+from coco_benchmark.telemetry.pipeline import CaptureConfig
 from coco_benchmark.workload import load_dataset_bundle
 from coco_benchmark.workload.sources import JsonlWorkloadSource
 from coco_benchmark.workload.synthetic import build_protocol_dataset, load_build_config
@@ -84,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-prepared-bytes", type=int, default=256 * 1024**2)
     run.add_argument("--max-in-flight-bytes", type=int, default=256 * 1024**2)
     run.add_argument("--wait-for-parent", action="store_true", help="wait for parent termination")
+    run.add_argument("--event-queue-size", type=int, default=4096)
+    run.add_argument("--event-batch-size", type=int, default=128)
+    run.add_argument("--event-sample", choices=("full", "minimal"), default="full")
     sla = run.add_argument_group("SLA thresholds")
     defaults = SlaThresholds()
     sla.add_argument("--ttft-ms", type=float, default=defaults.ttft_ms, help="per request")
@@ -157,6 +161,7 @@ async def _run(args: argparse.Namespace) -> int:
             max_prepared_bytes=args.max_prepared_bytes,
             max_in_flight_bytes=args.max_in_flight_bytes,
             wait_for_parent=args.wait_for_parent,
+            capture=CaptureConfig(args.event_queue_size, args.event_batch_size, args.event_sample),
             thresholds=thresholds,
             run_metadata={
                 "dataset_id": bundle.dataset_id,
