@@ -1,0 +1,23 @@
+description: 工具调用 · JSON 参数与工具返回 · 75% 前缀
+endpoint: https://api.siliconflow.cn/v1
+model: Qwen/Qwen2.5-7B-Instruct
+auth: {prompt: true}
+tokenizer: {repo: Qwen/Qwen2.5-7B-Instruct}
+load: {concurrency: 2, rounds: 3, input_tokens: 1024, max_output_tokens: 64, ratio: 0.75, tolerance: 0.02}
+context:
+  tools:
+    - name: lookup
+      description: Find available records by department
+      parameters:
+        type: object
+        properties:
+          team: {type: string}
+        required: [team]
+  history:
+    - {role: user, content: "Find operations records."}
+    - role: assistant
+      tool_calls:
+        - id: call_01
+          type: function
+          function: {name: lookup, arguments: {team: operations}}
+    - {role: tool, tool_call_id: call_01, content: '{"available":32}'}

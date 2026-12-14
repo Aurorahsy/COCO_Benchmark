@@ -5,6 +5,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from coco_benchmark.domain.chat import tool_calls, tool_schema
 from coco_benchmark.domain.request import (
     CanonicalRequest,
     ContentKind,
@@ -53,7 +54,11 @@ def parse_request_spec(raw: Mapping[str, Any]) -> RequestSpec:
     messages = tuple(
         Message(
             role=Role(str(message["role"])),
-            content=_content_parts(message["content"]),
+            content=_content_parts(
+                (message.get("content") or "") if message.get("tool_calls") else message["content"]
+            ),
+            tool_calls=tuple(tool_calls(message.get("tool_calls", ()))),
+            tool_call_id=message.get("tool_call_id"),
             name=message.get("name"),
         )
         for message in body["messages"]
@@ -76,8 +81,9 @@ def parse_request_spec(raw: Mapping[str, Any]) -> RequestSpec:
             name=str(tool["name"]),
             description=str(tool.get("description", "")),
             parameters=tool.get("parameters", {}),
+            strict=tool.get("strict"),
         )
-        for tool in body.get("tools", [])
+        for tool in (tool_schema(t)["function"] for t in body.get("tools", ()))
     )
     expected_raw = raw.get("expected_output", {"kind": "text"})
     length_raw = expected_raw.get("length_bucket")

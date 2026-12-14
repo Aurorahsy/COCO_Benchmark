@@ -37,6 +37,8 @@ class Message:
     role: Role
     content: tuple[ContentPart, ...]
     name: str | None = None
+    tool_calls: tuple[Mapping[str, Any], ...] = ()
+    tool_call_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,7 @@ class ToolDefinition:
     name: str
     description: str
     parameters: Mapping[str, Any]
+    strict: bool | None = None
 
 
 class ToolChoice(str, Enum):

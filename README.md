@@ -2,7 +2,9 @@
 
 COCO Benchmark 是面向有状态、长上下文 LLM 在线推理服务的性能评测工具。它生成带连续语义、渐进上下文、Skill 指令和 Tool Schema 的协议绑定请求链，并按可复现的到达时序回放到推理接口。
 
-当前 MVP 支持：
+可直接查看 [Web 工作台](#web-工作台)、[CLI 快速指南](#cli-快速指南) 和 [自定义 YAML](#自定义-yaml)。
+
+当前 MVP 支持以下功能。
 
 - 不包含部署地址、模型名和解码参数的数据集 bundle。
 - 真实 tokenizer/chat template 计数，包括 tool schema。
@@ -41,7 +43,89 @@ pytest
 ruff check src tests
 ```
 
-## 快速开始
+## Web 工作台
+
+安装后从项目目录运行以下命令，打开终端显示的本机地址。想固定端口可用 `coco-benchmark studio --port 8732`。工作台只监听 127.0.0.1，按 Ctrl+C 可退出。
+
+```bash
+coco-benchmark studio
+```
+
+1. 右上角选择预设。首次离线试用可选「离线演练」，点击「校验并预览」即可。开发词表适合验证流程。需要真实模板时先安装 `python -m pip install '.[tokenizers]'`。
+2. 填写标准服务地址或完整 POST 地址、模型名。默认地址为[硅基流动](https://docs.siliconflow.cn/docs/api/chat-completions-post)的 `https://api.siliconflow.cn/v1`。模型名是可编辑示例，请按账户可用模型修改并匹配词表。
+3. 填写 Hugging Face 仓库首页链接或 `组织/模型`，也支持相同下载协议的 HTTPS 仓库。填写别名并保存后，下次可在「词表来源」直接选用。别名文件为启动目录下的 `.private/tokenizers.yaml`，只保存仓库地址，同名不同地址会被拒绝。
+4. 设置线程数、测量轮数、输入长度、输出上限、缓存目标和容差。带工具的请求可选「工具调用」预设，编辑工具定义和历史 JSON。预览会按完整模板逐条验证输入与前缀，使用远程仓库时可能下载分词文件。可下载 YAML 供 CLI 使用。
+5. 核对请求数、目标地址和输出预算，填写本次 API Key 或选择匿名，点击「开始压测」并确认。**启动会实际调用服务，可能计费。** 执行期间保持本地服务运行，结束后自动打开报告。历史结果用右上角「历史报告」查看，默认目录为 `results/`。
+
+预览不发送推理请求。API Key 仅在启动时传给本机后端，切换地址会清空。导出的 YAML 默认使用隐藏输入，包含所填工具历史，不含密钥。仅使用可信端点和仓库，导出或分享前检查输入与原始回执中的敏感内容。
+
+## CLI 快速指南
+
+### 搜索和使用预设
+
+```bash
+coco-benchmark presets
+coco-benchmark presets 并发
+coco-benchmark presets JSON
+coco-benchmark steady smoke
+coco-benchmark presets silicon --save bench.yaml
+coco-benchmark steady --config bench.yaml
+```
+
+支持按名称、说明和模型名搜索。保存预设会创建新文件，不覆盖已有文件。省略预设名时 `steady` 默认预览 smoke。
+
+| 预设 | 线程 × 测量轮数 | 用途 |
+| --- | --- | --- |
+| smoke | 2 × 3 | 本地开发词表，预览无需联网 |
+| silicon | 2 × 3 | 硅基流动示例，1024 输入，75% 前缀 |
+| parallel | 8 × 10 | 4096 输入，90% 前缀，含预热共 88 次请求 |
+| tools | 2 × 3 | 工具 Schema、历史函数调用 JSON、工具结果一同计数 |
+
+确认目标和费用后加 `--execute` 正式调用。下面三种方式任选一种。复用 Web 别名时在同一目录启动 CLI，并将 qwen7b 替换为已保存的名称。
+
+```bash
+coco-benchmark steady silicon --execute
+coco-benchmark steady --config bench.yaml --execute
+coco-benchmark steady silicon --alias qwen7b --model Qwen/Qwen2.5-7B-Instruct --execute
+```
+
+可用 `--endpoint` 临时修改标准地址，修改后会重新提示输入密钥。退出码 0 表示预览成功或稳态通过，1 表示未达标，2 表示配置或运行错误，3 表示缺少判定证据。执行结束打印结果路径，可用 `coco-benchmark ui results` 查看，或用 `coco-benchmark verify results/<run-id>` 离线核验。
+
+### 自定义 YAML
+
+```yaml
+endpoint: https://api.siliconflow.cn/v1
+model: Qwen/Qwen2.5-7B-Instruct
+auth: {env: SILICONFLOW_API_KEY}
+output_dir: ./results
+tokenizer:
+  repo: Qwen/Qwen2.5-7B-Instruct
+  endpoint: https://huggingface.co
+  revision: main
+  cache_dir: ./.private/hub
+load:
+  concurrency: 2
+  rounds: 3
+  input_tokens: 1024
+  max_output_tokens: 64
+  ratio: 0.75
+  tolerance: 0.02
+```
+
+- 自定义推理路由用 `api_url` 替换顶层 `endpoint`。词表的 `tokenizer.endpoint` 可独立指向兼容镜像。远程模式使用 [Hub 文件下载](https://huggingface.co/docs/huggingface_hub/en/package_reference/file_download)白名单，不下载模型权重，不执行远程代码。私有仓库可先准备本地文件。
+- 将整个 tokenizer 段替换为 `tokenizer: {path: ./models/qwen}` 可离线加载目录，或使用 `tokenizer: {alias: qwen7b}`。只有 tokenizer.json 时可用 `tokenizer: {path: ./tokenizer.json, body_only: true}`，仅统计单条正文，缺少模板开销，禁用工具历史。路径相对 YAML 所在目录解析，支持绝对路径。
+- 认证四选一，支持 `{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
+- 工具上下文可参考 [tools.yaml](src/coco_benchmark/config/presets/tools.yaml)。`context.tools` 和 `context.history` 一起参与模板计数。历史调用保留函数名、JSON 参数和关联 ID。工具结果用字符串传入。工作台只回放历史，不执行工具。旧渐进链同样支持 `dataset.assets.history`。
+
+### 如何判断稳态
+
+每个线程使用独立 HTTP 会话，先预热一个前缀。全组完成上一轮后才发下一轮。按完整输入 token 校验，每条测量请求与本线程之前任一条的最长公共前缀都等于目标长度，各线程前缀不同。每次新建计划会更换前缀标识，降低跨实验复用。若模板、长度或可用分叉词不满足条件，预览会拒绝发压。
+
+- 构造前缀只代表可复用量。实测按单请求 `usage.prompt_tokens_details.cached_tokens / usage.prompt_tokens` 计算。75% ± 2 个百分点意味着每条均须在 73% 至 77% 之间。50% 和 100% 即使均值为 75%，该轮仍失败。没有可信用量时标未知。路由、缓存淘汰、分块和服务端模板均会影响实际结果。
+- 首轮只要求预热请求成功。测量阶段逐条检查缓存和单请求 SLA。任一明确失败优先，缺证据时不判通过。整轮吞吐包含预热。各轮可查看命中范围、达标数、缺失数和发起时间差。同步轮次受最慢请求影响，固定 RPS 回放仍使用下方原有流程。
+- `context_delta_tokens` 为完整输入减去仅保留当前用户正文的模板计数，展示所有请求的最小和最大增量。它已包含在输入预算中。生成工具调用的输出用量采用服务端 `completion_tokens`，缺失时保留未知，不再叠加 JSON 或分片计数。明细另列合并后的工具调用个数。
+
+## 数据集生成与原有 CLI 回放
 
 生成数据集：
 
@@ -123,7 +207,7 @@ coco-benchmark ui results/viewer-demo
 ## 当前限制
 
 - 目前只支持 OpenAI-compatible Chat Completions SSE。
-- Replay 当前采用单进程 asyncio；多进程负载发生器尚未实现。
+- 常规回放使用单进程 asyncio，稳态回放使用单进程多线程。暂未提供多进程负载发生器。
 - MindIE 与不同 NPU exporter 的原生指标名可能随版本变化，未知指标会保留在服务端但不会被猜测映射。
 
 本项目采用 [MIT License](LICENSE)。

@@ -10,7 +10,7 @@
 <body>
 <header><div class="frame line">
   <div class="brand"><svg viewBox="0 0 34 34" width="32" height="32" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#425bea"/><path d="M8 23V16 M14 23V9 M20 23V14 M26 23V11" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg>COCO <span>Benchmark</span></div>
-  <div class="tools"><small id="local">本地只读</small><label>运行记录 <select id="runs" aria-label="运行记录"></select></label></div>
+  <div class="tools"><!--STUDIO--><small id="local">本地只读</small><label>运行记录 <select id="runs" aria-label="运行记录"></select></label></div>
 </div></header>
 <main class="frame">
   <div id="notice" role="status">正在核验运行证据…</div>
@@ -20,6 +20,7 @@
       <div class="switch"><button id="window">测量窗</button><button id="trace">整轮</button></div>
     </div>
     <div class="line summary"><div id="badges" class="tools"></div><span id="scope"></span></div>
+    <section id="waves" class="card records" hidden></section>
     <section id="stats" class="card"></section>
     <div class="panels">
       <section class="card plot">

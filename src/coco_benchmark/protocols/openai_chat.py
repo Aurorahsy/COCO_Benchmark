@@ -213,6 +213,10 @@ class OpenAIChatAdapter:
             }
             if message.name:
                 compiled["name"] = message.name
+            if message.tool_calls:
+                compiled["tool_calls"]=list(message.tool_calls)
+            if message.tool_call_id:
+                compiled["tool_call_id"]=message.tool_call_id
             messages.append(compiled)
         body: dict[str, Any] = {
             "model": request.model_ref,
@@ -243,6 +247,7 @@ class OpenAIChatAdapter:
                         "name": tool.name,
                         "description": tool.description,
                         "parameters": tool.parameters,
+                        **({"strict":tool.strict} if tool.strict is not None else {}),
                     },
                 }
                 for tool in request.tools

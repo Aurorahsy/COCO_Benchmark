@@ -14,10 +14,11 @@
 - 单轮分桶与递增输入、按组前缀复用和逐请求输出预算。
 - 自定义 Chat API 地址、密钥来源选择和匿名模式。
 - 本地浏览器离线报告、请求事件查看及单文件 HTML 导出。
+- 本地工作台、共享 YAML 预设与词表别名、多线程稳态缓存校验和工具历史模板计数。
 
 ## 下一阶段
 
-- 两轮结果对比、配置预览和运行监控。
+- 两轮结果对比、通用数据集配置与运行监控。
 - 引擎版本自动发现及版本化映射矩阵。
 - MindIE 官方 exporter 多版本 fixtures。
 - Ascend `npu-smi` exporter 集成测试和多卡聚合。
@@ -32,4 +33,4 @@
 - Prometheus 指标只能按 exporter 暴露的标签关联，当前不提供请求级 trace join。
 - 未识别的原生指标不会自动映射，防止跨版本语义误判。
 - OpenAI SSE chunk 不等于 token；没有真实 token 事件时只报告 inter-chunk latency。
-- 当前 replay 使用单进程 asyncio。
+- 常规回放使用单进程 asyncio，稳态模式为每条并发通道创建一个线程和独立事件循环。

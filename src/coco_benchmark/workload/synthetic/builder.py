@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from coco_benchmark.domain.chat import history_messages
 from coco_benchmark.domain.common import content_hash
 from coco_benchmark.workload.tokenization import RequestTokenizer, create_tokenizer
 
@@ -196,6 +197,7 @@ def _build_chains(
         chain_id = f"chain-{chain_index + 1:06d}"
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": f"Skill instructions:\n{skill}"},
+            *history_messages(assets.get("history", [])),
             {"role": "user", "content": "Analyze the workspace task using the supplied context."},
         ]
         arrival = round(chain_start)

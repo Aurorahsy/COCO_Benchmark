@@ -72,9 +72,20 @@ function switchScope(useWindow){
   const start=measured?w.start:0, end=measured?w.end:view.duration_ms;
   domain=Math.max(data.trace.duration_ms,w?.end||0,0.001);
   $("scope").textContent=fmt(start/1000,3)+" – "+fmt(end/1000,3)+" s　·　计划 "+count+" 条　·　成功 "+success+" 条";
-  $("badges").replaceChildren(badge(data.status),badge(view.decision,"SLA "+statusText[view.decision]),
+  $("badges").replaceChildren(badge(data.status),badge(view.decision,(s.steady?"综合判定 ":"SLA ")+statusText[view.decision]),
     badge(data.client.healthy?"pass":"fail",data.client.healthy?"客户端正常":"调度迟到"));
   if(data.backpressure)$("badges").append(badge("partial","事件队列背压"));
+  const box=$("waves"), steady=s.steady;
+  box.hidden=!steady;
+  if(steady){
+    const t=view.cache_target, line=el("div",null,"tools");
+    line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,"单请求 SLA "+statusText[steady.sla]));
+    box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
+    const detail=el("details");
+    detail.append(el("summary",t.concurrency+" 线程 × "+steady.waves.length+" 轮　·　首轮预热"+(steady.warmup_ok?"成功":"失败")+"，下方整轮指标含预热。展开逐轮结果"));
+    for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" 轮　缓存达标 "+w.hits+"/"+t.concurrency+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
+    box.append(detail);
+  }
   $("stats").replaceChildren();
   const source=measured?"测量窗":"整轮";
   const gates=Object.entries(s.window_checks).map(([k,v])=>k+" · "+statusText[v]).join("\n");
@@ -149,7 +160,7 @@ function bars(){
   $("sampleCount").textContent="筛选组成功样本 "+ok.length+" / "+filtered.length+"　·　按请求统计";
 }
 for(const btn of $("quantile").children)btn.onclick=()=>{quantile=Number(btn.textContent.slice(1));bars()};
-const columns=[["请求 ID","id"],["状态","result"],["计划 ms","plan"],["发起 ms","start"],["排队 ms","wait"],["TTFT ms","ttft"],["TPOT ms","tpot"],["E2E ms","e2e"],["终止 ms","end"],["输入","input"],["输出 / 预算","output"],["错误","error"]];
+const columns=[["请求 ID","id"],["状态","result"],["缓存命中","cache"],["计划 ms","plan"],["发起 ms","start"],["排队 ms","wait"],["TTFT ms","ttft"],["TPOT ms","tpot"],["E2E ms","e2e"],["终止 ms","end"],["输入","input"],["输出 / 预算","output"],["工具调用","calls"],["错误","error"]];
 function table(){
   $("columns").replaceChildren();
   for(const [name,key] of columns){
@@ -170,8 +181,9 @@ function table(){
       const td=el("td");
       if(key==="id")td.append(el("button",r.id));
       else if(key==="result")td.append(badge(verdict(r)));
+      else if(key==="cache")td.textContent=pct(r.cache);
       else if(key==="output")td.textContent=(r.output??"—")+" / "+(r.cap??"—");
-      else if(key==="error"||key==="input")td.textContent=r[key]??"—";
+      else if(key==="error"||key==="input"||key==="calls")td.textContent=r[key]??"—";
       else td.textContent=fmt(r[key]);
       tr.append(td);
     }
@@ -308,6 +320,7 @@ new ResizeObserver(draw).observe($("graph"));
 async function init(){
   if(snapshot)$("local").textContent="离线快照";
   const names=snapshot?snapshot.map(item=>item.id):await read("/runs");
+  if(!names.length){message("暂无运行记录，请先在 Studio 创建压测。");return}
   names.forEach((name,i)=>$("runs").add(new Option(name,i)));
   const index=Number(location.hash.slice(1));
   if(Number.isInteger(index)&&index>=0&&index<names.length)$("runs").selectedIndex=index;

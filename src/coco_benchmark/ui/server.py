@@ -19,8 +19,24 @@ def _page(snapshot=None) -> bytes:
     return html.replace("/*SNAPSHOT*/", encoded).encode()
 
 
-def serve(root: Path, port: int) -> ThreadingHTTPServer:
-    paths = directories(root)
+def serve(root: Path, port: int, *, studio=False) -> ThreadingHTTPServer:
+    app = None
+    if studio:
+        from .studio import Studio, studio_page
+
+        root.mkdir(parents=True, exist_ok=True)
+        if (root / "receipt.json").exists():
+            raise ValueError("studio expects a parent directory")
+        paths = [
+            p
+            for p in root.iterdir()
+            if p.is_dir() and not p.is_symlink() and (p / "receipt.json").is_file()
+        ]
+        paths.sort(key=lambda p: (p / "receipt.json").lstat().st_mtime_ns, reverse=True)
+        app = Studio(root, paths)
+        home = studio_page()
+    else:
+        paths = directories(root)
     page = _page()
 
     @lru_cache(maxsize=2)
@@ -29,6 +45,14 @@ def serve(root: Path, port: int) -> ThreadingHTTPServer:
         return report_data(path)
 
     class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if not app:
+                self.send_error(405)
+                return
+            from .studio import handle_post
+
+            handle_post(self, app)
+
         def do_GET(self):
             host = f"127.0.0.1:{self.server.server_port}"
             if (
@@ -37,8 +61,16 @@ def serve(root: Path, port: int) -> ThreadingHTTPServer:
             ):
                 self.send_error(403)
                 return
+            if app and self.path == "/studio":
+                self.reply(home, "text/html")
+                return
             if self.path == "/":
-                self.reply(page, "text/html")
+                self.reply(
+                    page.replace(b"<!--STUDIO-->", b'<a href="/studio">Studio</a>')
+                    if app
+                    else page,
+                    "text/html",
+                )
                 return
             if self.path == "/runs":
                 self.reply(json.dumps([p.name for p in paths]).encode())
@@ -81,7 +113,7 @@ def serve(root: Path, port: int) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def view(root: Path, port: int, export: Path | None) -> None:
+def view(root: Path, port: int, export: Path | None, *, studio=False) -> None:
     if export:
         if export.suffix.lower() != ".html":
             raise ValueError("--export requires a new .html file")
@@ -98,8 +130,8 @@ def view(root: Path, port: int, export: Path | None) -> None:
         return
     if not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
-    with serve(root, port) as server:
-        print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+    with serve(root, port, studio=studio) as server:
+        print(f"http://127.0.0.1:{server.server_port}/" + ("studio" if studio else ""), flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -1,0 +1,6 @@
+description: 离线演练 · 开发词表 · 两线程短测
+endpoint: https://api.siliconflow.cn/v1
+model: deepseek-ai/DeepSeek-V4-Flash
+auth: {prompt: true}
+tokenizer: {simple: true}
+load: {concurrency: 2, rounds: 3, input_tokens: 512, max_output_tokens: 32, ratio: 0.75, tolerance: 0.02}

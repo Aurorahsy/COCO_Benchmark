@@ -16,6 +16,7 @@ from coco_benchmark.protocols.openai_chat import OpenAIChatAdapter
 from coco_benchmark.replay.validation import client_self_check, validate_stability
 
 from .sla import SlaThresholds, aggregate_sla
+from .steady import SteadyPlan, evaluate_waves
 from .summary import summarize_request
 from .throughput import aggregate_throughput
 from .window import Observation, measure
@@ -131,6 +132,8 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
         if not start <= planned <= sent:
             raise ValueError(f"requests.jsonl: invalid plan for {first.attempt_id}")
         expected = {**to_primitive(summary), "dispatch_lag_ms": (sent - planned) / 1e6}
+        if not minimal and "tool_call_count" in row:
+            expected["tool_call_count"] = len(response.tool_calls)
         if budget is not None:
             expected["output_budget_status"] = budget_status(
                 summary.output_tokens, row["max_output_tokens"], budget["ignore_eos"]
@@ -208,6 +211,12 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
     items = [r.summary for r in rows]
     duration = max(r.terminal for r in rows) - start
     sla = aggregate_sla(items, slo)
+    if replay.get("mode") == "threaded_waves":
+        plan = SteadyPlan(**replay["steady"])
+        sla["steady"] = evaluate_waves(rows, plan, slo)
+        sla["window_checks"]["steady"] = sla["steady"]["decision"]
+    elif "steady" in replay or "steady" in receipt["sla"]:
+        raise ValueError("inconsistent steady replay mode")
     rates = aggregate_throughput(
         items, [(r.started, r.terminal) for r in rows], duration, int(sla["goodput_requests"])
     )

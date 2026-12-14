@@ -35,3 +35,4 @@ target-version = "py311"
 
 [tool.setuptools.package-data]
 "coco_benchmark.ui" = ["*.html", "*.js", "*.css"]
+"coco_benchmark.config" = ["presets/*.yaml"]

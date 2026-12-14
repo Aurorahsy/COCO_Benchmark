@@ -31,6 +31,7 @@ from coco_benchmark.metrics import (
     aggregate_sla,
     summarize_request,
 )
+from coco_benchmark.metrics.steady import SteadyPlan, evaluate_waves
 from coco_benchmark.metrics.throughput import aggregate_throughput
 from coco_benchmark.metrics.window import Observation, measure
 from coco_benchmark.protocols.base import AttemptContext, CompiledRequest, ProtocolAdapter
@@ -41,6 +42,7 @@ from .assembly import ReplayLimits, RuntimeTarget, assemble_request
 from .scheduler import Dispatch, ReplayScheduler
 from .state import RunLifecycle
 from .validation import client_self_check, validate_stability
+from .waves import WaveScheduler
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +73,8 @@ class MvpRunner:
         wait_for_parent: bool = False,
         capture: CaptureConfig | None = None,
         window: MeasurementWindow | None = None,
+        steady: SteadyPlan | None = None,
+        lane_factory=None,
     ) -> None:
         self._limits = ReplayLimits(
             max_in_flight,
@@ -78,6 +82,12 @@ class MvpRunner:
             max_prepared_bytes,
             max_in_flight_bytes,
         )
+        self._steady = steady
+        self._lane_factory = lane_factory
+        if steady and (
+            not lane_factory or steady.concurrency != max_in_flight or window or wait_for_parent
+        ):
+            raise ValueError("steady requires matching lanes without trace windows or parents")
         self._window = window
         self._capture = capture or CaptureConfig()
         self._wait_for_parent = wait_for_parent
@@ -117,7 +127,12 @@ class MvpRunner:
         scheduler = ReplayScheduler(
             ArrivalPlan(requests, self._wait_for_parent), self._limits, compile_one
         )
+        if self._steady:
+            if self._steady.total != len(requests):
+                raise ValueError("request count does not match steady plan")
+            scheduler = WaveScheduler(self._steady, self._limits, compile_one, self._lane_factory)
         scheduler.preflight()
+        owner = asyncio.get_running_loop()
         spans: list[tuple[int, int]] = []
         dispatch_lags: list[float] = []
         terminal_types = {
@@ -133,7 +148,9 @@ class MvpRunner:
         summaries: list[RequestMetricSummary] = []
         observations: list[Observation] = []
 
-        async def execute_one(index: int, compiled: CompiledRequest, dispatch: Dispatch) -> int:
+        async def execute_one(
+            index: int, compiled: CompiledRequest, dispatch: Dispatch, adapter=None
+        ) -> int:
             spec = requests[index]
             attempt_id = f"{spec.request_id}:1"
             context = AttemptContext(
@@ -144,7 +161,7 @@ class MvpRunner:
             )
             terminal = None
             sequence = 0
-            async for event in self._adapter.execute(compiled, context):
+            async for event in (adapter or self._adapter).execute(compiled, context):
                 if (event.run_id, event.request_id, event.attempt_id) != (
                     actual_run_id,
                     spec.request_id,
@@ -160,7 +177,11 @@ class MvpRunner:
                 sequence += 1
                 if event.event_type in terminal_types:
                     terminal = event.client_monotonic_ns
-                await pipeline.put((event, index, dispatch))
+                put = pipeline.put((event, index, dispatch))
+                if adapter is None:
+                    await put
+                else:
+                    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(put, owner))
             if terminal is None:
                 raise ValueError(f"missing terminal event for {attempt_id}")
             return terminal
@@ -168,7 +189,8 @@ class MvpRunner:
         def summarize(index: int, dispatch: Dispatch, events: list[ResponseEvent]) -> dict:
             spec = requests[index]
             ready_ns, acquired_ns = dispatch.eligible_ns, dispatch.acquired_ns
-            target_ns = start_ns + spec.arrival_offset_ms * 1_000_000
+            offset = (ready_ns - start_ns) // 1_000_000 if self._steady else spec.arrival_offset_ms
+            target_ns = start_ns + offset * 1_000_000
             attempt_id = events[0].attempt_id
             sent_ns = events[0].client_monotonic_ns
             spans.append((sent_ns, events[-1].client_monotonic_ns))
@@ -179,7 +201,8 @@ class MvpRunner:
             record: dict[str, Any] = {
                 **to_primitive(summary),
                 "chain_id": spec.chain_id,
-                "arrival_offset_ms": spec.arrival_offset_ms,
+                "tool_call_count": len(response.tool_calls),
+                "arrival_offset_ms": offset,
                 "plan_index": index,
                 "max_output_tokens": caps[index],
                 "output_budget_status": budget_status(
@@ -200,7 +223,7 @@ class MvpRunner:
                 "dispatch_lag_ms": lag_ms,
                 "workload_tags": dict(spec.workload_tags),
             }
-            if self._window:
+            if self._window or self._steady:
                 observations.append(
                     Observation(summary, target_ns, sent_ns, events[-1].client_monotonic_ns)
                 )
@@ -261,6 +284,9 @@ class MvpRunner:
         duration_ns = max(end for _, end in spans) - start_ns
         duration_ms = duration_ns / 1_000_000
         sla = aggregate_sla(summaries, self._thresholds)
+        if self._steady:
+            sla["steady"] = evaluate_waves(observations, self._steady, self._thresholds)
+            sla["window_checks"]["steady"] = sla["steady"]["decision"]
         throughput = aggregate_throughput(
             summaries, spans, duration_ns, int(sla["goodput_requests"])
         )
@@ -335,7 +361,8 @@ class MvpRunner:
                 endpoint=self._target.endpoint,
                 model=self._target.model,
                 replay={
-                    "mode": "open_loop_trace",
+                    "mode": "threaded_waves" if self._steady else "open_loop_trace",
+                    **({"steady": to_primitive(self._steady)} if self._steady else {}),
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,
                     "capture": to_primitive(self._capture),

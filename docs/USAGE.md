@@ -341,6 +341,10 @@ coco-benchmark report results/window-demo
 
 回执 1.1 要求同目录有 `receipt.sha256`。它能发现回执改动，不能证明文件来源。若需抵抗整套文件一起被替换，应另行保管可信校验值。离线核验不重建原始数据集、调度器内部状态或可选的引擎采样。
 
+### 交互式压测与稳态 CLI
+
+运行 `coco-benchmark studio` 打开配置与执行工作台，或运行 `coco-benchmark presets` 搜索配置单。参见 [Web 工作台](../README.md#web-工作台) 和 [CLI 快速指南](../README.md#cli-快速指南)。
+
 ### 离线报告界面
 
 ```bash

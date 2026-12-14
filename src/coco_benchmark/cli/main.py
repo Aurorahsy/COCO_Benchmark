@@ -58,6 +58,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
+    studio = subparsers.add_parser("studio", help="configure and launch steady runs locally")
+    studio.add_argument("--port", type=int, default=0)
+    studio.add_argument("--output-dir", type=Path, default=Path("results"))
+    preset = subparsers.add_parser("presets", help="list, search or copy steady YAML presets")
+    preset.add_argument("query", nargs="?", default="")
+    preset.add_argument("--save", type=Path)
+    steady = subparsers.add_parser("steady", help="preview or run synchronized cache workloads")
+    steady.add_argument("preset", nargs="?")
+    steady.add_argument("--config", type=Path)
+    steady.add_argument("--model")
+    steady.add_argument("--endpoint")
+    steady.add_argument("--alias", help="saved tokenizer alias")
+    steady.add_argument("--execute", action="store_true", help="send inference requests")
     ui = subparsers.add_parser("ui", help="view a run or results directory locally")
     ui.add_argument("directory", type=Path, nargs="?", default=Path("results"))
     ui.add_argument("--port", type=int, default=0, help="loopback port (default: auto)")
@@ -269,6 +282,15 @@ def main() -> int:
         if args.command is None:
             parser.print_help()
             return 0
+        if args.command == "studio":
+            from coco_benchmark.ui.server import view
+
+            view(args.output_dir, args.port, None, studio=True)
+            return 0
+        if args.command in ("presets", "steady"):
+            from coco_benchmark.steady import cli
+
+            return cli(args)
         if args.command == "ui":
             from coco_benchmark.ui.server import view
 
@@ -300,7 +322,7 @@ def main() -> int:
         if args.command == "run":
             return asyncio.run(_run(args))
         parser.error(f"unknown command: {args.command}")
-    except (OSError, TypeError, ValueError, httpx.HTTPError, yaml.YAMLError) as error:
+    except (OSError, KeyError, TypeError, ValueError, httpx.HTTPError, yaml.YAMLError) as error:
         parser.exit(2, f"error: {error}\n")
     return 2
 

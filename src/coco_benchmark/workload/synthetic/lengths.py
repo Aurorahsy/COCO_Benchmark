@@ -124,7 +124,9 @@ def prefix_config(raw: Mapping) -> tuple[int, Fraction, int]:
     return groups, ratio, tolerance
 
 
-def shared_context(group: int, target: int, tolerance: int, tokenizer: RequestTokenizer) -> str:
+def shared_context(
+    group: int | str, target: int, tolerance: int, tokenizer: RequestTokenizer
+) -> str:
     """Fit the divergence point, including chat-template and special tokens."""
     low, high = 0, 4 * target + 8
     while low <= high:

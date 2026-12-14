@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+
+from coco_benchmark.domain.chat import tool_calls, tool_schema
 
 
 class SimpleTokenizer:
@@ -23,7 +26,7 @@ class SimpleTokenizer:
 
     def _lexemes(self, messages, tools) -> list[str]:
         rendered = json.dumps(
-            {"messages": messages, "tools": tools},
+            {"messages": messages, "tools": [tool_schema(t) for t in tools]},
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -56,6 +59,7 @@ class HuggingFaceTokenizer:
             raise RuntimeError(
                 "Hugging Face tokenization requires: pip install 'coco-benchmark[tokenizers]'"
             ) from error
+        self._checked_layouts = set()
         self._model = model
         self._revision = revision
         self._tokenizer = AutoTokenizer.from_pretrained(
@@ -92,11 +96,63 @@ class HuggingFaceTokenizer:
             "add_generation_prompt": True,
         }
         if tools:
-            kwargs["tools"] = list(tools)
+            kwargs["tools"] = [tool_schema(t) for t in tools]
+        messages = [
+            {**m, "tool_calls": tool_calls(m["tool_calls"], template=True)}
+            if m.get("tool_calls")
+            else m
+            for m in messages
+        ]
+        layout = (len(tools), tuple((m["role"], len(m.get("tool_calls", []))) for m in messages))
+        if layout not in self._checked_layouts and (
+            tools or any(m.get("tool_calls") for m in messages)
+        ):
+            self._verify_tools(messages, kwargs.get("tools", []))
+            self._checked_layouts.add(layout)
         token_ids = self._tokenizer.apply_chat_template(list(messages), **kwargs)
         if isinstance(token_ids, Mapping):
             token_ids = token_ids["input_ids"]
         return list(token_ids)
+
+    def _verify_tools(self, messages, tools):
+        # A template can silently discard calls even when it accepts a tools argument.
+        history = deepcopy(messages)
+        schemas = deepcopy(tools)
+
+        def render():
+            return self._tokenizer.apply_chat_template(
+                history, tools=schemas or None, tokenize=False, add_generation_prompt=True
+            )
+
+        baseline = render()
+
+        def probe(obj, key, value):
+            saved = obj[key]
+            obj[key] = value
+            if render() == baseline:
+                raise ValueError(f"chat template ignores tool {key}")
+            obj[key] = saved
+
+        for schema in schemas:
+            fn = schema["function"]
+            probe(fn, "name", fn["name"] + "_coco_probe")
+        for m in history:
+            if m["role"] == "tool":
+                probe(m, "content", m["content"] + " coco_probe")
+            for call in m.get("tool_calls", []):
+                fn = call["function"]
+                probe(fn, "name", fn["name"] + "_coco_probe")
+                args = fn["arguments"]
+                probe(
+                    fn,
+                    "arguments",
+                    {
+                        **args,
+                        "_coco_probe": "different"
+                        if args.get("_coco_probe") != "different"
+                        else "changed",
+                    },
+                )
 
 
 def create_tokenizer(config: Mapping[str, Any]):

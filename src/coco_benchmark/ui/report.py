@@ -57,8 +57,15 @@ def _request(row, origin, thresholds):
         "kind": summary.output_granularity,
         "target": tags.get("target_tokens"),
         "group": tags.get("prefix_group"),
+        "cache": summary.cached_input_tokens / summary.input_tokens
+        if summary.input_tokens
+        and summary.cached_input_tokens is not None
+        and 0 <= summary.cached_input_tokens <= summary.input_tokens
+        and summary.success
+        else None,
         "input": summary.input_tokens,
         "output": summary.output_tokens,
+        "calls": row.get("tool_call_count"),
         "cap": row.get("max_output_tokens"),
         "budget": row.get("output_budget_status"),
         "error": summary.error_category,
@@ -84,6 +91,9 @@ def report_data(path: Path) -> dict:
             value = window.pop(key)
             window[key.replace("_ns", "")] = None if value is None else (value - origin) / 1e6
     trace = {k: report[k] for k in ("throughput", "sla", "request_counts")}
+    if "steady" in trace["sla"]:
+        plan = receipt["input_contract"]["replay"]["steady"]
+        trace["cache_target"] = {k: plan[k] for k in ("ratio", "tolerance", "concurrency")}
     trace["duration_ms"] = report["time_window"]["duration_ms"]
     checks = trace["sla"]["window_checks"].values()
     trace["decision"] = (

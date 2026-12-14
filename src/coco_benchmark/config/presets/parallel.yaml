@@ -1,0 +1,6 @@
+description: 并发稳态 · 8 线程 · 90% 前缀
+endpoint: https://api.siliconflow.cn/v1
+model: Qwen/Qwen2.5-7B-Instruct
+auth: {prompt: true}
+tokenizer: {repo: Qwen/Qwen2.5-7B-Instruct}
+load: {concurrency: 8, rounds: 10, input_tokens: 4096, max_output_tokens: 128, ratio: 0.9, tolerance: 0.02}

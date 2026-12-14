@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>压测工作台 · COCO Benchmark</title>
+<style>/*STYLE*/
+.frame{max-width:1160px}
+a{color:var(--blue);text-decoration:none;font-weight:600}
+.grid,.fields{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(315px,1fr);gap:20px;align-items:start}
+.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.fields label,.fields .full{display:grid;gap:6px;font-weight:550}
+.fields input,.fields select{width:100%;font-weight:400;height:42px}
+.fields .full{grid-column:1/-1}
+.card{padding:22px 24px;margin-bottom:18px}
+.card h2{margin-bottom:18px}
+b.step{display:inline-grid;place-items:center;width:26px;height:26px;margin-right:9px;border-radius:8px;color:#344ed0;background:#eef1ff;font-size:14px}
+#aliasRow{display:flex;gap:10px;align-items:center}
+#aliasRow button{white-space:nowrap}
+#credentials{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:400}
+#credentials input{width:auto;height:auto}
+aside{position:sticky;top:20px}
+aside .hero{color:white;background:linear-gradient(125deg,#1c305e,#294197);border-radius:11px;padding:20px 23px}
+.hero strong{font-size:35px;display:block;margin:5px auto}.hero small{color:#dfe6ff}
+dl{margin:14px 0}dt,dd{margin:0;padding:9px 0;border-bottom:1px solid var(--border)}
+dl{display:grid;grid-template-columns:1fr 1.4fr}dt{color:var(--muted)}dd{text-align:right;font-weight:600}
+aside button{width:100%;font-weight:600;padding:11px;margin-top:9px}
+button.primary,button.primary:hover{background:#3654d8;color:white;border:1px solid #3654d8}
+#note{margin-top:14px;white-space:pre-line;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
+#note.error{color:#aa3042}
+#note.ready{color:var(--aqua)}
+input[type=checkbox]{accent-color:var(--blue)}
+main{padding-bottom:36px}
+@media(max-width:830px){.grid{grid-template-columns:1fr;gap:0}aside{position:static}.intro{flex-wrap:wrap}.card{padding:18px}.brand{font-size:16px}.intro select{max-width:100%}}
+@media(max-width:490px){.fields{grid-template-columns:1fr}.line.intro{display:grid;grid-template-columns:100%}header #local{display:none}}
+</style></head><body>
+<header><div class="frame line"><div class="brand"><svg viewBox="0 0 34 34" width="32" height="32" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#425bea"/><path d="M8 23V16 M14 23V9 M20 23V11 M26 23V14" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg>COCO <span>Benchmark</span></div>
+<div class="tools"><small id="local">本地工作台</small><a href="/">历史报告 →</a></div></div></header>
+<main class="frame">
+<div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">逐请求校验 KV Cache 命中率，按并发轮次判断达标情况。</div></div>
+<select id="preset" aria-label="配置预设"></select></div>
+<div class="grid"><div id="form">
+<section class="card"><h2><b class="step">1</b>推理服务</h2>
+<div class="fields">
+<label>地址类型<select id="kind"><option value="endpoint">标准地址 · OpenAI Chat</option><option value="api_url">完整 POST 地址</option></select></label>
+<label>API 端点<input id="endpoint" type="url" spellcheck="false" required></label>
+<label>模型名称<input id="model" spellcheck="false" required></label>
+<label>API Key<input type="password" id="key" autocomplete="off" placeholder="仅启动时发送，不保存"></label>
+<label class="full" id="credentials"><input type="checkbox" id="anonymous">匿名访问（仅用于无需认证的服务）</label>
+</div></section>
+<section class="card"><h2><b class="step">2</b>Tokenizer</h2><div class="fields">
+<label class="full">词表来源<select id="source"></select></label>
+<div class="full" id="remote"><label>权重仓库链接或模型 ID<input id="repo" placeholder="https://huggingface.co/组织/模型" spellcheck="false"></label>
+<div id="aliasRow"><input id="alias" aria-label="词表别名" placeholder="词表别名，例如 qwen7b"><button id="save">保存别名</button></div></div>
+<small class="full" id="hint"></small>
+<details class="full" id="toolPanel"><summary>工具定义与调用历史（可选）</summary>
+<label>工具上下文 JSON<textarea rows="8" spellcheck="false" id="context" placeholder='{"tools":[],"history":[]}' style="font:13px/1.6 monospace;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;resize:vertical"></textarea></label>
+<small>计入输入长度和共享前缀。将随请求发送并写入下载的配置单，请勿填写敏感信息。</small></details>
+</div></section>
+<section class="card"><h2><b class="step">3</b>并发与缓存目标</h2><div class="fields">
+<label>并发线程<input type="number" id="concurrency" min="1" max="128"></label>
+<label>测量轮数<input type="number" id="rounds" min="1" max="999"></label>
+<label>输入长度（tokens）<input type="number" id="input_tokens" min="1"></label>
+<label>输出上限（tokens）<input type="number" id="max_output_tokens" min="1"></label>
+<label>命中率目标（%）<input type="number" id="ratio" min="0" max="99.99" step="0.01"></label>
+<label>容差（百分点）<input type="number" id="tolerance" min="0" max="99.99" step="0.01"></label>
+<small class="full">每个线程先预热一次。所有线程完成本轮后，再一起发起下一轮。任何一次偏离都会影响结论。</small>
+</div></section></div>
+<aside class="card"><h2>运行计划</h2><div class="hero">预计请求总数<strong id="total">—</strong><small id="mix"></small></div>
+<dl><dt>共享前缀</dt><dd id="shared"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
+<small>预览仅构建负载，远程词表可能需要下载。启动后会调用推理 API，可能产生费用。</small>
+<button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>
+<div id="note" role="status"></div>
+</aside></div></main><script>/*JS*/</script></body></html>
