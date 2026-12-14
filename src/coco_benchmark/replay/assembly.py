@@ -33,3 +33,17 @@ def assemble_request(template: CanonicalRequest, target: RuntimeTarget) -> Canon
     if target.request_profile.tool_choice is not None:
         values["tool_choice"] = target.request_profile.tool_choice
     return replace(template, **values)
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayLimits:
+    max_in_flight: int
+    candidates: int
+    prepared_bytes: int
+    in_flight_bytes: int
+
+    def __post_init__(self) -> None:
+        if min(self.max_in_flight, self.prepared_bytes, self.in_flight_bytes) <= 0:
+            raise ValueError("concurrency and byte limits must be positive")
+        if self.candidates < 0:
+            raise ValueError("candidates must be non-negative")

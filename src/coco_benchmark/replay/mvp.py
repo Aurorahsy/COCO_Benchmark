@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -28,9 +27,11 @@ from coco_benchmark.metrics import (
     summarize_request,
 )
 from coco_benchmark.metrics.throughput import aggregate_throughput
-from coco_benchmark.protocols.base import AttemptContext, ProtocolAdapter
+from coco_benchmark.protocols.base import AttemptContext, CompiledRequest, ProtocolAdapter
 
-from .assembly import RuntimeTarget, assemble_request
+from .arrivals import ArrivalPlan
+from .assembly import ReplayLimits, RuntimeTarget, assemble_request
+from .scheduler import Dispatch, ReplayScheduler
 from .state import RunLifecycle
 from .validation import client_self_check, validate_stability
 
@@ -56,13 +57,22 @@ class MvpRunner:
         progress_callback: Callable[[int, int, int, int], None] | None = None,
         run_metadata: Mapping[str, Any] | None = None,
         thresholds: SlaThresholds | None = None,
+        *,
+        candidates: int | None = None,
+        max_prepared_bytes: int = 256 * 1024**2,
+        max_in_flight_bytes: int = 256 * 1024**2,
+        wait_for_parent: bool = False,
     ) -> None:
-        if max_in_flight <= 0:
-            raise ValueError("max_in_flight must be positive")
+        self._limits = ReplayLimits(
+            max_in_flight,
+            max_in_flight if candidates is None else candidates,
+            max_prepared_bytes,
+            max_in_flight_bytes,
+        )
+        self._wait_for_parent = wait_for_parent
         self._adapter = adapter
         self._target = target
         self._output_directory = output_directory
-        self._max_in_flight = max_in_flight
         self._progress_callback = progress_callback
         self._run_metadata = dict(run_metadata or {})
         self._thresholds = thresholds or SlaThresholds()
@@ -71,6 +81,7 @@ class MvpRunner:
         self,
         requests: list[RequestSpec],
         run_id: str | None = None,
+        on_prepared: Callable[[], None] | None = None,
     ) -> MvpRunResult:
         if not requests:
             raise ValueError("at least one request is required")
@@ -81,7 +92,17 @@ class MvpRunner:
         events_path = self._output_directory / "events.jsonl"
         requests_path = self._output_directory / "requests.jsonl"
         capabilities = await self._adapter.discover(self._target.endpoint)
-        semaphore = asyncio.Semaphore(self._max_in_flight)
+
+        def compile_one(index: int) -> CompiledRequest:
+            request = assemble_request(requests[index].payload, self._target)
+            return self._adapter.compile(request, capabilities)
+
+        scheduler = ReplayScheduler(
+            ArrivalPlan(requests, self._wait_for_parent), self._limits, compile_one
+        )
+        scheduler.preflight()
+        if on_prepared:
+            on_prepared()
         spans: list[tuple[int, int]] = []
         dispatch_lags: list[float] = []
         event_handle = events_path.open("w", encoding="utf-8")
@@ -89,28 +110,24 @@ class MvpRunner:
         completed = 0
         succeeded = 0
 
-        async def execute_one(spec: RequestSpec) -> RequestMetricSummary:
+        summaries: list[RequestMetricSummary] = []
+
+        async def execute_one(index: int, compiled: CompiledRequest, dispatch: Dispatch) -> int:
             nonlocal completed, succeeded
+            ready_ns, acquired_ns = dispatch.eligible_ns, dispatch.acquired_ns
+            spec = requests[index]
             target_ns = start_ns + spec.arrival_offset_ms * 1_000_000
-            delay_seconds = max(0, target_ns - perf_counter_ns()) / 1_000_000_000
-            if delay_seconds:
-                await asyncio.sleep(delay_seconds)
-            ready_ns = perf_counter_ns()
-            async with semaphore:
-                acquired_ns = perf_counter_ns()
-                attempt_id = f"{spec.request_id}:1"
-                request = assemble_request(spec.payload, self._target)
-                compiled = self._adapter.compile(request, capabilities)
-                context = AttemptContext(
-                    actual_run_id,
-                    spec.request_id,
-                    attempt_id,
-                    self._target.endpoint,
-                )
-                events: list[ResponseEvent] = []
-                async for event in self._adapter.execute(compiled, context):
-                    events.append(event)
-                    event_handle.write(json.dumps(to_primitive(event), ensure_ascii=False) + "\n")
+            attempt_id = f"{spec.request_id}:1"
+            context = AttemptContext(
+                actual_run_id,
+                spec.request_id,
+                attempt_id,
+                self._target.endpoint,
+            )
+            events: list[ResponseEvent] = []
+            async for event in self._adapter.execute(compiled, context):
+                events.append(event)
+                event_handle.write(json.dumps(to_primitive(event), ensure_ascii=False) + "\n")
             sent_ns = events[0].client_monotonic_ns
             spans.append((sent_ns, events[-1].client_monotonic_ns))
             lag_ms = max(0, sent_ns - target_ns) / 1_000_000
@@ -121,7 +138,18 @@ class MvpRunner:
                 **to_primitive(summary),
                 "chain_id": spec.chain_id,
                 "arrival_offset_ms": spec.arrival_offset_ms,
-                "queue_wait_ms": (acquired_ns - ready_ns) / 1_000_000,
+                "planned_ns": target_ns,
+                "eligible_ns": ready_ns,
+                "slot_acquired_ns": acquired_ns,
+                "attempt_started_ns": sent_ns,
+                "terminal_ns": events[-1].client_monotonic_ns,
+                "dependency_wait_ms": (ready_ns - target_ns) / 1e6,
+                "prepared_depth_after_dispatch": dispatch.depth,
+                "stockout_wait_ms": dispatch.stockout_ns / 1e6,
+                "queue_wait_ms": (acquired_ns - ready_ns - dispatch.stockout_ns) / 1e6,
+                "first_output_ns": None
+                if summary.ttft_ms is None
+                else sent_ns + round(summary.ttft_ms * 1e6),
                 "dispatch_lag_ms": lag_ms,
                 "workload_tags": dict(spec.workload_tags),
             }
@@ -130,12 +158,13 @@ class MvpRunner:
             succeeded += int(summary.success)
             if self._progress_callback:
                 self._progress_callback(completed, len(requests), succeeded, completed - succeeded)
-            return summary
+            summaries.append(summary)
+            return events[-1].client_monotonic_ns
 
         started_at = datetime.now(UTC).isoformat()
         start_ns = perf_counter_ns()
         try:
-            summaries = await asyncio.gather(*(execute_one(spec) for spec in requests))
+            scheduler_stats = await scheduler.run(start_ns, execute_one)
         finally:
             event_handle.close()
             request_handle.close()
@@ -217,7 +246,11 @@ class MvpRunner:
                 chain_count=len({item.chain_id for item in requests}),
                 endpoint=self._target.endpoint,
                 model=self._target.model,
-                replay={"mode": "open_loop_trace", "max_in_flight": self._max_in_flight},
+                replay={
+                    "mode": "open_loop_trace",
+                    **to_primitive(self._limits),
+                    "wait_for_parent": self._wait_for_parent,
+                },
                 evaluation=to_primitive(self._thresholds),
             ),
             time_window=RunTimeWindow(started_at, finished_at, duration_ms),
@@ -237,6 +270,7 @@ class MvpRunner:
                 "trace_start_ns": start_ns,
                 "error_samples": error_samples,
                 **self._run_metadata,
+                "scheduler": scheduler_stats,
             },
         )
         (self._output_directory / "receipt.json").write_text(

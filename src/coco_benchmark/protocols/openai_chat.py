@@ -255,8 +255,6 @@ class OpenAIChatAdapter:
                 "json_schema": request.response_schema,
             }
         headers = {"content-type": "application/json", "accept": "text/event-stream"}
-        if self._api_key:
-            headers["authorization"] = f"Bearer {self._api_key}"
         return CompiledRequest("POST", "/v1/chat/completions", headers, body, content_hash(body))
 
     async def execute(
@@ -270,11 +268,14 @@ class OpenAIChatAdapter:
         )
         try:
             url = context.endpoint.rstrip("/") + request.path
+            headers = dict(request.headers)
+            if self._api_key:
+                headers["authorization"] = f"Bearer {self._api_key}"
             async with self._client.stream(
                 request.method,
                 url,
-                headers=request.headers,
-                json=request.body,
+                headers=headers,
+                content=request.encoded_body,
             ) as response:
                 if response.is_error:
                     await response.aread()

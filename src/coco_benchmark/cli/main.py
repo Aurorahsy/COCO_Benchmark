@@ -78,6 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--run-id", default=None)
     run.add_argument("--api-key-env", default="OPENAI_API_KEY")
     run.add_argument("--max-in-flight", type=int, default=128)
+    run.add_argument(
+        "--candidates", type=int, help="extra prepared requests (default: max-in-flight)"
+    )
+    run.add_argument("--max-prepared-bytes", type=int, default=256 * 1024**2)
+    run.add_argument("--max-in-flight-bytes", type=int, default=256 * 1024**2)
+    run.add_argument("--wait-for-parent", action="store_true", help="wait for parent termination")
     sla = run.add_argument_group("SLA thresholds")
     defaults = SlaThresholds()
     sla.add_argument("--ttft-ms", type=float, default=defaults.ttft_ms, help="per request")
@@ -147,6 +153,10 @@ async def _run(args: argparse.Namespace) -> int:
             output_directory,
             args.max_in_flight,
             progress_callback=_ProgressPrinter(),
+            candidates=args.candidates,
+            max_prepared_bytes=args.max_prepared_bytes,
+            max_in_flight_bytes=args.max_in_flight_bytes,
+            wait_for_parent=args.wait_for_parent,
             thresholds=thresholds,
             run_metadata={
                 "dataset_id": bundle.dataset_id,
@@ -168,9 +178,14 @@ async def _run(args: argparse.Namespace) -> int:
                 output_directory / "engine_metrics.jsonl",
                 args.metrics_interval,
             )
-            monitor_task = asyncio.create_task(monitor.run(run_id, stop))
+
+        def start_monitor():
+            nonlocal monitor_task
+            if monitor:
+                monitor_task = asyncio.create_task(monitor.run(run_id, stop))
+
         try:
-            result = await runner.run(requests, run_id=run_id)
+            result = await runner.run(requests, run_id=run_id, on_prepared=start_monitor)
         finally:
             stop.set()
             if monitor_task:

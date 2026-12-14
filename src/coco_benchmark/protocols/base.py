@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -32,6 +33,11 @@ class CompiledRequest:
     body: Mapping[str, Any]
     body_hash: str
     unmapped_fields: tuple[str, ...] = ()
+    encoded_body: bytes = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        data = json.dumps(self.body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        object.__setattr__(self, "encoded_body", data.encode("utf-8"))
 
 
 @dataclass(frozen=True, slots=True)
