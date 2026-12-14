@@ -97,7 +97,7 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
             specs.append(
                 parse_request_spec(
                     {
-                        "request_id": f"w{wave:03d}-lane{slot:03d}",
+                        "request_id": plan.request_id(wave * plan.concurrency + slot),
                         "chain_id": "shared" if pooled else f"lane{lane:03d}",
                         "messages": history + messages,
                         "tools": tools,

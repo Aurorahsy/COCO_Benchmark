@@ -26,7 +26,7 @@ dialog{width:min(440px,94%);padding:24px}
 dialog input{width:100%;margin:14px 0}
 dialog .tools{justify-content:flex-end;margin-top:16px}
 #live{margin-top:24px}
-#live .line{flex-wrap:wrap}
+#live .line,#live .tools{flex-wrap:wrap}
 #live h1{font-size:22px}
 #liveModel{overflow-wrap:anywhere}
 #livePhase{color:#0a8274;font-weight:600}
@@ -41,6 +41,9 @@ dialog .tools{justify-content:flex-end;margin-top:16px}
 #sampleTip{position:fixed;z-index:10;pointer-events:none;max-width:calc(100vw - 16px);padding:11px 14px;border-radius:10px;background:#172440;color:#fff;box-shadow:0 6px 20px #16264e30;font-size:13px;line-height:1.65}
 #sampleTip small{display:block;color:#c9d6f4;font-size:12px}
 #sampleValue{display:block;font-size:15px;margin:3px 0}
+#stopRun{color:#b42338;border:1px solid #efbcc5;background:#fff;padding:8px 14px}
+#stopRun:hover:not(:disabled){background:#fff1f3}
+#stopRun:disabled{opacity:.65;cursor:wait}
 #reportLink{border-radius:7px;color:white;background:var(--blue);padding:8px 14px}
 #liveHint{margin-top:14px;display:block}
 #form small{overflow-wrap:anywhere}
@@ -65,7 +68,7 @@ main{padding-bottom:36px}
 <main class="frame">
 <p id="connecting" role="status">正在检查当前压测任务…</p>
 <section class="card" id="live" hidden>
-<div class="line"><div><h1 id="liveTitle">压测进行中</h1><small id="liveModel"></small></div><div class="tools"><span id="livePhase"></span><a id="reportLink" hidden>查看完整报告 →</a></div></div>
+<div class="line"><div><h1 id="liveTitle">压测进行中</h1><small id="liveModel"></small></div><div class="tools"><span id="livePhase" role="status"></span><button id="stopRun" type="button" hidden>提前终止并生成报告</button><a id="reportLink" hidden>查看完整报告 →</a></div></div>
 <div id="track"><span id="fill"></span></div>
 <div class="line"><strong id="liveCount"></strong><span id="elapsed"></span></div>
 <div id="readings"></div>

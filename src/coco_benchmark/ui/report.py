@@ -91,6 +91,10 @@ def report_data(path: Path) -> dict:
             value = window.pop(key)
             window[key.replace("_ns", "")] = None if value is None else (value - origin) / 1e6
     trace = {k: report[k] for k in ("throughput", "sla", "request_counts")}
+    if stop := report.get("early_stop"):
+        trace["early_stop"] = {
+            k: stop[k] for k in ("planned", "started", "completed", "cancelled", "not_started")
+        }
     if "steady" in trace["sla"]:
         plan = receipt["input_contract"]["replay"]["steady"]
         trace["cache_target"] = {k: plan[k] for k in ("ratio", "tolerance", "concurrency")}

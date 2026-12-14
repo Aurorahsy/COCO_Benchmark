@@ -130,10 +130,13 @@ class MvpRunner:
         scheduler = ReplayScheduler(
             ArrivalPlan(requests, self._wait_for_parent), self._limits, compile_one
         )
+        stopping = self._live.stopping if self._steady and self._live else lambda: False
         if self._steady:
             if self._steady.total != len(requests):
                 raise ValueError("request count does not match steady plan")
-            scheduler = WaveScheduler(self._steady, self._limits, compile_one, self._lane_factory)
+            scheduler = WaveScheduler(
+                self._steady, self._limits, compile_one, self._lane_factory, stopping
+            )
         scheduler.preflight()
         owner = asyncio.get_running_loop()
         spans: list[tuple[int, int]] = []
@@ -144,6 +147,7 @@ class MvpRunner:
             ResponseEventType.ATTEMPT_CANCELLED,
         }
         pending: dict[str, list[ResponseEvent]] = {}
+        cancelled = 0
         completed = 0
         succeeded = 0
 
@@ -164,27 +168,60 @@ class MvpRunner:
             )
             terminal = None
             sequence = 0
-            async for event in (adapter or self._adapter).execute(compiled, context):
-                if (event.run_id, event.request_id, event.attempt_id) != (
-                    actual_run_id,
-                    spec.request_id,
-                    attempt_id,
-                ):
-                    raise ValueError(f"event identity mismatch for {attempt_id}")
-                if event.sequence_no != sequence or terminal is not None:
-                    raise ValueError(
-                        f"event sequence gap or duplicate for {attempt_id} at {sequence}"
-                    )
-                if (sequence == 0) != (event.event_type is ResponseEventType.ATTEMPT_STARTED):
-                    raise ValueError(f"invalid attempt start for {attempt_id}")
-                sequence += 1
-                if event.event_type in terminal_types:
-                    terminal = event.client_monotonic_ns
+
+            async def emit(event):
                 put = pipeline.put((event, index, dispatch))
                 if adapter is None:
                     await put
                 else:
-                    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(put, owner))
+                    queued = asyncio.wrap_future(asyncio.run_coroutine_threadsafe(put, owner))
+                    try:
+                        await asyncio.shield(queued)
+                    except asyncio.CancelledError:
+                        # Preserve a racing terminal or delta before closing the attempt.
+                        if stopping():
+                            await queued
+                            if event.event_type is ResponseEventType.ATTEMPT_CANCELLED:
+                                return
+                        raise
+
+            try:
+                async for event in (adapter or self._adapter).execute(compiled, context):
+                    if (event.run_id, event.request_id, event.attempt_id) != (
+                        actual_run_id,
+                        spec.request_id,
+                        attempt_id,
+                    ):
+                        raise ValueError(f"event identity mismatch for {attempt_id}")
+                    if event.sequence_no != sequence or terminal is not None:
+                        raise ValueError(
+                            f"event sequence gap or duplicate for {attempt_id} at {sequence}"
+                        )
+                    if (sequence == 0) != (event.event_type is ResponseEventType.ATTEMPT_STARTED):
+                        raise ValueError(f"invalid attempt start for {attempt_id}")
+                    sequence += 1
+                    if event.event_type in terminal_types:
+                        terminal = event.client_monotonic_ns
+                    await emit(event)
+                    if event.event_type is ResponseEventType.ATTEMPT_STARTED and stopping():
+                        raise asyncio.CancelledError
+            except asyncio.CancelledError:
+                if not stopping():
+                    raise
+                if terminal is None:
+                    terminal = perf_counter_ns()
+                    if sequence:
+                        await emit(
+                            ResponseEvent(
+                                actual_run_id,
+                                spec.request_id,
+                                attempt_id,
+                                sequence,
+                                ResponseEventType.ATTEMPT_CANCELLED,
+                                terminal,
+                                datetime.now(UTC).isoformat(),
+                            )
+                        )
             if terminal is None:
                 raise ValueError(f"missing terminal event for {attempt_id}")
             return terminal
@@ -237,10 +274,24 @@ class MvpRunner:
             return record
 
         def consume(batch: list[tuple[ResponseEvent, int, Dispatch]]) -> list[bool]:
+            nonlocal cancelled
             event_rows, request_rows = [], []
             for event, index, dispatch in batch:
                 if self._live and event.event_type not in terminal_types:
                     self._live.observe(event, index)
+                # A stream can finish between the stop signal and the lane interrupt.
+                # Use the recorded terminal time, independent of writer backlog.
+                if (
+                    event.event_type in terminal_types
+                    and stopping()
+                    and event.client_monotonic_ns > self._live.stop_ns
+                ):
+                    event = replace(
+                        event,
+                        event_type=ResponseEventType.ATTEMPT_CANCELLED,
+                        payload={},
+                        native_event_type=None,
+                    )
                 pending.setdefault(event.attempt_id, []).append(event)
                 if self._capture.sample == "minimal" and event.event_type in (
                     ResponseEventType.TEXT_DELTA,
@@ -250,7 +301,10 @@ class MvpRunner:
                 ):
                     event = replace(event, payload={})
                 event_rows.append(to_primitive(event))
-                if event.event_type in terminal_types:
+                if event.event_type is ResponseEventType.ATTEMPT_CANCELLED and stopping():
+                    pending.pop(event.attempt_id)
+                    cancelled += 1
+                elif event.event_type in terminal_types:
                     request_rows.append(summarize(index, dispatch, pending.pop(event.attempt_id)))
             event_file.write(event_rows)
             request_file.write(request_rows)
@@ -277,7 +331,23 @@ class MvpRunner:
             started_at = datetime.now(UTC).isoformat()
             start_ns = perf_counter_ns()
             scheduler_stats = await pipeline.run(scheduler.run(start_ns, execute_one))
-        if pending or completed != len(requests) or pipeline.accepted != event_file.records:
+        early_stop = None
+        if stopping() and completed < len(requests):
+            started = completed + cancelled
+            early_stop = {
+                "planned": len(requests),
+                "started": started,
+                "completed": completed,
+                "cancelled": cancelled,
+                "not_started": len(requests) - started,
+                "end_ns": max(start_ns, self._live.stop_ns),
+            }
+            self._live.finish_partial(early_stop, start_ns, summaries)
+        if (
+            pending
+            or (not early_stop and completed != len(requests))
+            or pipeline.accepted != event_file.records
+        ):
             raise ValueError("incomplete telemetry, refusing to publish receipt")
         measurement = None
         if self._window:
@@ -288,11 +358,15 @@ class MvpRunner:
                 await asyncio.sleep(remaining / 1e9)
             measurement = measure(observations, start_ns, self._window, self._thresholds)
         finished_at = datetime.now(UTC).isoformat()
-        duration_ns = max(end for _, end in spans) - start_ns
+        duration_ns = (
+            early_stop["end_ns"] if early_stop else max(end for _, end in spans)
+        ) - start_ns
         duration_ms = duration_ns / 1_000_000
         sla = aggregate_sla(summaries, self._thresholds)
         if self._steady:
-            sla["steady"] = evaluate_waves(observations, self._steady, self._thresholds)
+            sla["steady"] = evaluate_waves(
+                observations, self._steady, self._thresholds, partial=bool(early_stop)
+            )
             sla["window_checks"]["steady"] = sla["steady"]["decision"]
         throughput = aggregate_throughput(
             summaries, spans, duration_ns, int(sla["goodput_requests"])
@@ -309,6 +383,7 @@ class MvpRunner:
         )
         run_record = {
             **to_primitive(result),
+            **({"early_stop": early_stop} if early_stop else {}),
             "target": {
                 "endpoint": self._target.endpoint,
                 "model": self._target.model,
@@ -399,6 +474,7 @@ class MvpRunner:
             warnings=("event_queue_backpressure",) if pipeline.blocks else (),
             metadata={
                 **self._run_metadata,
+                **({"early_stop": early_stop} if early_stop else {}),
                 "status_history": lifecycle.history,
                 "trace_start_ns": start_ns,
                 "error_samples": error_samples,

@@ -95,6 +95,10 @@ class SteadyPlan:
     def total(self):
         return self.total_requests or self.concurrency * (1 + self.rounds)
 
+    def request_id(self, index):
+        group, lane = divmod(index, self.concurrency)
+        return f"w{group:03d}-lane{lane:03d}"
+
     def wave_size(self, index):
         return min(self.concurrency, self.total - index * self.concurrency)
 
@@ -117,13 +121,19 @@ def _all(states):
     return "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
 
 
-def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds) -> dict:
+def evaluate_waves(
+    rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds, *, partial=False
+) -> dict:
     by_id = {r.summary.request_id: r for r in rows}
-    if len(by_id) != plan.total or len(rows) != plan.total:
+    if (
+        len(by_id) != len(rows)
+        or (not partial and len(rows) != plan.total)
+        or not by_id.keys() <= {plan.request_id(i) for i in range(plan.total)}
+    ):
         raise ValueError("incomplete steady waves")
     waves = []
     previous = 0
-    if plan.schedule != "waves":
+    if rows and plan.schedule != "waves":
         spans = [(r.started, r.terminal) for r in rows]
         duration = max(r.terminal for r in rows) - min(r.started for r in rows)
         rates = in_flight(spans, max(1, duration), percentiles=False)
@@ -131,15 +141,26 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
             raise ValueError("steady concurrency exceeded")
         offsets = plan.arrivals_ms()
         if offsets is not None:
-            base = by_id["w000-lane000"].planned
+            base = None
             for index, offset in enumerate(offsets):
-                group, lane = divmod(index, plan.concurrency)
-                row = by_id[f"w{group:03d}-lane{lane:03d}"]
+                row = by_id.get(plan.request_id(index))
+                if row is None:
+                    continue
+                if base is None:
+                    base = row.planned - offset * 1_000_000
                 if row.planned != base + offset * 1_000_000:
                     raise ValueError("inconsistent arrival schedule")
+    warmed = None
     ratios = []
     for i in range(plan.rounds + 1):
-        cohort = [by_id[f"w{i:03d}-lane{lane:03d}"] for lane in range(plan.wave_size(i))]
+        start = i * plan.concurrency
+        cohort = [
+            row
+            for index in range(start, start + plan.wave_size(i))
+            if (row := by_id.get(plan.request_id(index))) is not None
+        ]
+        if not cohort:
+            continue
         if min(r.started for r in cohort) < previous:
             raise ValueError("request started before its warmup or wave barrier")
         if plan.schedule == "waves":
@@ -149,6 +170,8 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
             previous = min(r.terminal for r in cohort)
         if i == 0:
             warmed = all(r.summary.success for r in cohort)
+            if warmed and len(cohort) < plan.concurrency:
+                warmed = None
             continue
         cache = [cache_decision(r.summary, plan) for r in cohort]
         latency = [request_decision(r.summary, slo) for r in cohort]
@@ -161,7 +184,7 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
         waves.append(
             {
                 "wave": i,
-                **({"size": len(cohort)} if plan.total_requests is not None else {}),
+                **({"size": len(cohort)} if partial or plan.total_requests is not None else {}),
                 "cache": _all(cache),
                 "sla": _all(["fail" if v == "error" else v for v in latency]),
                 "hits": cache.count("pass"),
@@ -171,14 +194,14 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
                 "skew_ms": (max(r.started for r in cohort) - min(r.started for r in cohort)) / 1e6,
             }
         )
-    cache = _all([w["cache"] for w in waves])
-    latency = _all([w["sla"] for w in waves])
+    cache = _all([w["cache"] for w in waves]) if waves else "unknown"
+    latency = _all([w["sla"] for w in waves]) if waves else "unknown"
     output = {}
     if plan.force_max:
         missing = sum(r.summary.output_tokens is None for r in rows)
         mismatch = sum(r.summary.output_tokens not in (None, plan.max_output_tokens) for r in rows)
         output = {
-            "forced_output": "fail" if mismatch else "unknown" if missing else "pass",
+            "forced_output": "fail" if mismatch else "unknown" if missing or not rows else "pass",
             "output_mismatch": mismatch,
             "output_unknown": missing,
         }
@@ -188,7 +211,13 @@ def evaluate_waves(rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds
         "cache": cache,
         "sla": latency,
         "decision": _all(
-            [cache, latency, output.get("forced_output", "pass"), "pass" if warmed else "fail"]
+            [
+                cache,
+                latency,
+                output.get("forced_output", "pass"),
+                "fail" if warmed is False else "pass",
+                "unknown" if partial else "pass",
+            ]
         ),
         "observed": len(ratios),
         "low": min(ratios, default=None),

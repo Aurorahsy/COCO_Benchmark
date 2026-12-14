@@ -31,7 +31,7 @@ function dashboard() {
     job_id: "A", state: "running", total: 100, done: i, failed: 0, elapsed: i,
     active: 2, peak: 3, concurrency: 4, firsts: i, ttft_ms: i * 10, ...extra,
   });
-  return { get, push, phase: ctx.currentPhase, charts: get("readings").children.map(card => card.children.at(-1)) };
+  return { ctx, get, push, phase: ctx.currentPhase, charts: get("readings").children.map(card => card.children.at(-1)) };
 }
 
 test("hover uses the closest historical reading, including its own sample count", () => {
@@ -86,4 +86,40 @@ test("continuous mode reports overlapping warmups, then drain without a wave bar
   assert.equal(phase({...current, warmup_done: 10}), "测量中");
   assert.match(phase({...current, started: 40}), /全部已发出/);
   assert.equal(phase({...current, schedule: "waves"}), "测量第 1 / 3 轮");
+});
+
+test("stop requires confirmation, sends the current job once and opens the partial report", async () => {
+  const {ctx, get} = dashboard();
+  const job = {job_id:"current", state:"running", schedule:"continuous", total:8, started:5,
+    done:3, failed:0, active:2, firsts:5, concurrency:2, warmup_done:2, elapsed:12};
+  const stop = get("stopRun");
+  ctx.display({...job, external:true});
+  assert.equal(stop.hidden, true);
+  ctx.display(job);
+  assert.equal(stop.hidden, false);
+  let calls=0;
+  ctx.fetch=async (url, config)=>{
+    calls++;
+    assert.equal(url,"/stop");
+    assert.deepEqual(JSON.parse(config.body), {job_id:"current"});
+    return {ok:true, json:async()=>({stopping:true})};
+  };
+  ctx.confirm=()=>false;
+  await stop.onclick();
+  assert.equal(calls,0);
+  ctx.confirm=()=>true;
+  await stop.onclick();
+  ctx.display(job);
+  await stop.onclick();
+  assert.equal(calls,1);
+  ctx.display({...job, stopping:true});
+  assert.equal(stop.disabled,true);
+  assert.match(get("livePhase").textContent,/正在终止/);
+  ctx.display({...job, state:"finished", index:2, active:0, early_stop:{cancelled:2,not_started:3}});
+  assert.equal(stop.hidden,true);
+  assert.match(get("liveCount").textContent,/已取消 2.*未发出 3/);
+  assert.match(get("reportLink").textContent,/部分报告/);
+  assert.equal(get("reportLink").href,"/#2");
+  ctx.display({...job, job_id:"new"});
+  assert.equal(stop.disabled,false);
 });

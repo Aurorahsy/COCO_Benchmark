@@ -68,6 +68,17 @@ class Studio:
     def post(self, route, body):
         if route == "/status":
             return self.status()
+        if route == "/stop":
+            with self.lock:
+                if (
+                    not self.job
+                    or not isinstance(body, dict)
+                    or body.get("job_id") != self.job["job_id"]
+                ):
+                    raise ValueError("任务已变更或仅可只读跟踪，请刷新确认当前任务")
+                if self.job["state"] == "running":
+                    self.metrics.request_stop()
+                return {**self.job, **self.metrics.snapshot()}
         if not self.lock.acquire(blocking=False):
             raise ValueError("已有任务正在处理，请稍后再试")
         try:

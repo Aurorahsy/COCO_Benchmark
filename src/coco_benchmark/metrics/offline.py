@@ -84,6 +84,13 @@ def _attempts(lines, run_id):
 
 def _rebuild(path, receipt, refs, start, minimal, issues):
     records = {}
+    stop = receipt["metadata"].get("early_stop")
+    if stop is not None:
+        plan = SteadyPlan(**receipt["input_contract"]["replay"]["steady"])
+        allowed = {plan.request_id(i): i for i in range(plan.total)}
+        if not isinstance(stop, dict) or type(stop["end_ns"]) is not int or stop["end_ns"] < start:
+            raise ValueError("invalid early stop time")
+        cancelled = 0
     budget = receipt["input_contract"]["replay"].get("output_budget")
     caps = {}
     for row in _lines(path / "requests.jsonl", refs["requests"], issues):
@@ -95,9 +102,16 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
             idx, cap = row["plan_index"], row["max_output_tokens"]
             if type(idx) is not int or type(cap) is not int or cap <= 0 or idx in caps:
                 raise ValueError(f"requests.jsonl: invalid plan index or cap for {key}")
+            if stop is not None and (
+                allowed.get(row["request_id"]) != idx or cap != plan.max_output_tokens
+            ):
+                raise ValueError("requests.jsonl: inconsistent partial plan")
             caps[idx] = cap
     if budget is not None:
-        if set(caps) != set(range(len(records))):
+        if stop is not None:
+            # The input contract covers every planned request, even unsent ones.
+            caps = dict.fromkeys(range(plan.total), plan.max_output_tokens)
+        elif set(caps) != set(range(len(records))):
             raise ValueError("requests.jsonl: incomplete output plan")
         _compare(
             budget,
@@ -113,6 +127,16 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
     lines = _lines(path / "events.jsonl", refs["events"], issues)
     for events in _attempts(lines, receipt["run_id"]):
         first = events[0]
+        if stop is not None:
+            if first.request_id not in allowed or first.client_monotonic_ns < start:
+                raise ValueError("events.jsonl: unexpected stopped attempt")
+            if events[-1].event_type is ResponseEventType.ATTEMPT_CANCELLED:
+                if events[-1].client_monotonic_ns < stop["end_ns"]:
+                    raise ValueError("events.jsonl: cancellation before stop")
+                cancelled += 1
+                continue
+            if events[-1].client_monotonic_ns > stop["end_ns"]:
+                raise ValueError("events.jsonl: completion after stop")
         row = records.pop(first.attempt_id, None)
         if row is None:
             raise ValueError(f"requests.jsonl: missing {first.attempt_id}")
@@ -155,7 +179,22 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
             )
         _compare(row, expected, f"requests.jsonl[{first.attempt_id}]", issues)
         observations.append(Observation(summary, planned, sent, terminal))
-    if records or not observations:
+    if stop is not None:
+        done = len(observations)
+        if done >= plan.total or cancelled > plan.concurrency:
+            raise ValueError("invalid early stop counts")
+        expected_stop = {
+            "planned": plan.total,
+            "started": done + cancelled,
+            "completed": done,
+            "cancelled": cancelled,
+            "not_started": plan.total - done - cancelled,
+            "end_ns": stop["end_ns"],
+        }
+        _compare(stop, expected_stop, "metadata.early_stop", issues)
+        if set(stop) != set(expected_stop):
+            raise ValueError("unexpected early stop fields")
+    if records or (not observations and stop is None):
         raise ValueError("events.jsonl: missing attempts")
     if budget is not None and receipt["metadata"].get("output_budget_status") != dict(
         budget_counts
@@ -209,7 +248,10 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
     rows = _rebuild(path, receipt, refs, start, mode == "minimal", issues)
     slo = SlaThresholds(**contract["evaluation"])
     items = [r.summary for r in rows]
-    duration = max(r.terminal for r in rows) - start
+    stop = receipt["metadata"].get("early_stop")
+    if stop is not None:
+        _compare(run, {"early_stop": stop}, "run.json", issues)
+    duration = (stop["end_ns"] if stop else max(r.terminal for r in rows)) - start
     sla = aggregate_sla(items, slo)
     if "steady" in replay:
         # Receipts written before schedule selection always used a barrier.
@@ -220,7 +262,7 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             "counts"
         ] != {str(plan.max_output_tokens): plan.total}:
             raise ValueError("inconsistent steady output budget")
-        sla["steady"] = evaluate_waves(rows, plan, slo)
+        sla["steady"] = evaluate_waves(rows, plan, slo, partial=bool(stop))
         sla["window_checks"]["steady"] = sla["steady"]["decision"]
     elif str(replay.get("mode")).startswith("threaded_") or "steady" in receipt["sla"]:
         raise ValueError("inconsistent steady replay mode")
@@ -258,7 +300,10 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             measure(rows, start, MeasurementWindow(**config), slo) if config is not None else None
         )
     _compare(receipt, result, "receipt", issues)
-    _compare(contract, {"request_count": len(items), **run["target"]}, "input_contract", issues)
+    planned = stop["planned"] if stop else len(items)
+    _compare(contract, {"request_count": planned, **run["target"]}, "input_contract", issues)
+    if stop:
+        result["early_stop"] = stop
     _compare(run, {f"{k}_requests": v for k, v in counts.items()}, "run.json", issues)
     if receipt["error_counts"] != errors:
         issues.append("receipt.error_counts: mismatch")

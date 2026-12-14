@@ -26,7 +26,7 @@ class FollowRun:
         self.offsets = {self.events: 0, self.requests: 0}
         self.active = set()
         self.peak = self.wave = self.done = self.failed = 0
-        self.summaries = 0
+        self.cancelled = self.summaries = 0
         self.start = self.end = None
         self.sums = {"ttft_ms": 0, "tpot_ms": 0, "output_tokens": 0}
         self.counts = dict.fromkeys(self.sums, 0)
@@ -66,6 +66,10 @@ class FollowRun:
             self.peak = max(self.peak, len(self.active))
         elif row["event_type"] in ("stream_closed", "attempt_error", "attempt_cancelled"):
             self.active.discard(row["request_id"])
+            if row["event_type"] == "attempt_cancelled":
+                self.cancelled += 1
+                self.end = max(self.end or 0, _number(row["client_monotonic_ns"]))
+                return
             self.done += 1
             self.failed += row["event_type"] != "stream_closed"
 
@@ -91,6 +95,8 @@ class FollowRun:
         message = (
             "只读跟踪其他进程，指标来自已落盘记录。总量以最终报告为准，TTFT 仅统计已结束请求。"
         )
+        if self.cancelled:
+            message += f" 已取消 {self.cancelled} 条，不计入失败。"
         if self.summaries != self.done:
             message += f" 已落盘 {self.summaries} 条请求摘要，部分用量尚在写入。"
         if catching_up:

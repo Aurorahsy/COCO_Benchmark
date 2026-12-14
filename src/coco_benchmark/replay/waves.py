@@ -11,6 +11,7 @@ from .scheduler import Dispatch
 class Lane:
     def __init__(self, factory):
         self.factory = factory
+        self.current = None
         self.loop = asyncio.new_event_loop()
         self.thread = Thread(target=self.loop.run_forever, daemon=True)
 
@@ -20,6 +21,19 @@ class Lane:
 
     def submit(self, coro):
         return asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, self.loop))
+
+    async def dispatch(self, send, index, request, dispatch, stopping):
+        if stopping():
+            return
+        self.current = asyncio.current_task()
+        try:
+            await send(index, request, dispatch, self.adapter)
+        finally:
+            self.current = None
+
+    def interrupt(self):
+        if self.current:
+            self.current.cancel()
 
     async def connect(self):
         self.context = self.factory()
@@ -45,11 +59,15 @@ class Lane:
 
 
 class WaveScheduler:
-    def __init__(self, plan, limits, compile_one, factory):
+    def __init__(self, plan, limits, compile_one, factory, stopping=lambda: False):
+        self.stopping = stopping
+        self.interrupt = asyncio.Event()
         self.plan, self.limits, self.compile_one, self.factory = plan, limits, compile_one, factory
 
     def batches(self):
         for start in range(0, self.plan.total, self.plan.concurrency):
+            if self.stopping():
+                return
             batch = [
                 (i, self.compile_one(i))
                 for i in range(start, min(start + self.plan.concurrency, self.plan.total))
@@ -61,13 +79,15 @@ class WaveScheduler:
 
     def preflight(self):
         if self.plan.schedule == "waves":
-            self.peak = max(size for _, size in self.batches())
+            self.peak = max((size for _, size in self.batches()), default=0)
             return
         # Completions can interleave arbitrarily. Bound any possible active set.
         self.initial = {}
         self.sizes = []
         self.prepared = 0
         for index in range(self.plan.total):
+            if self.stopping():
+                return
             request = self.compile_one(index)
             self.sizes.append(len(request.encoded_body))
             if index < self.plan.concurrency:
@@ -79,6 +99,15 @@ class WaveScheduler:
             self.limits.prepared_bytes, self.limits.in_flight_bytes
         ):
             raise ValueError("concurrent requests exceed replay byte limit")
+
+    async def _watch(self, lanes):
+        while not self.stopping():
+            await asyncio.sleep(0.05)
+        self.interrupt.set()
+        # Cancel inside the owning loop and await dispatch to completion so the
+        # final event reaches the telemetry queue before it is closed.
+        for lane in lanes:
+            lane.loop.call_soon_threadsafe(lane.interrupt)
 
     async def _refill(self, lanes, send):
         # Only the owner loop advances this iterator. Fast workers can consume all
@@ -92,6 +121,8 @@ class WaveScheduler:
         async def worker(lane):
             nonlocal active_bytes, peak_bytes, prepared_bytes, peak_prepared
             for index in pending:
+                if self.stopping():
+                    return
                 eligible = (
                     perf_counter_ns() if offsets is None else origin + offsets[index] * 1_000_000
                 )
@@ -104,13 +135,19 @@ class WaveScheduler:
                 if size != self.sizes[index]:
                     raise ValueError("encoded request size changed after preflight")
                 while (remaining := eligible - perf_counter_ns()) > 0:
-                    await asyncio.sleep(remaining / 1e9)
+                    try:
+                        await asyncio.wait_for(self.interrupt.wait(), remaining / 1e9)
+                        return
+                    except TimeoutError:
+                        pass
+                if self.stopping():
+                    return
                 dispatch = Dispatch(eligible, perf_counter_ns(), len(self.initial), 0)
                 prepared_bytes -= size
                 active_bytes += size
                 peak_bytes = max(peak_bytes, active_bytes)
                 try:
-                    await lane.submit(send(index, request, dispatch, lane.adapter))
+                    await lane.submit(lane.dispatch(send, index, request, dispatch, self.stopping))
                 finally:
                     active_bytes -= size
                     del request
@@ -130,23 +167,40 @@ class WaveScheduler:
         }
 
     async def run(self, start, send):
+        if self.stopping():
+            return {
+                "threads": 0,
+                "schedule": self.plan.schedule,
+                "peak_in_flight_bytes": 0,
+                "peak_prepared_bytes": 0,
+            }
         with ExitStack() as stack:
             lanes = [stack.enter_context(Lane(self.factory)) for _ in range(self.plan.concurrency)]
             await asyncio.gather(*(lane.submit(lane.connect()) for lane in lanes))
-            if self.plan.schedule != "waves":
-                return await self._refill(lanes, send)
-            for batch, _ in self.batches():
-                release = perf_counter_ns()
-                pending = []
-                for depth, (lane, (i, req)) in enumerate(
-                    zip(lanes[: len(batch)], batch, strict=True)
-                ):
-                    dispatch = Dispatch(release, perf_counter_ns(), len(batch) - depth - 1, 0)
-                    pending.append(lane.submit(send(i, req, dispatch, lane.adapter)))
-                await asyncio.gather(*pending)
+            watcher = asyncio.create_task(self._watch(lanes))
+            try:
+                if self.plan.schedule != "waves":
+                    return await self._refill(lanes, send)
+                return await self._waves(lanes, send)
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+
+    async def _waves(self, lanes, send):
+        waves = 0
+        for batch, _ in self.batches():
+            if self.stopping():
+                break
+            waves += 1
+            release = perf_counter_ns()
+            pending = []
+            for depth, (lane, (i, req)) in enumerate(zip(lanes[: len(batch)], batch, strict=True)):
+                dispatch = Dispatch(release, perf_counter_ns(), len(batch) - depth - 1, 0)
+                pending.append(lane.submit(lane.dispatch(send, i, req, dispatch, self.stopping)))
+            await asyncio.gather(*pending)
         return {
             "threads": self.plan.concurrency,
-            "waves": self.plan.rounds + 1,
+            "waves": waves,
             "peak_in_flight_bytes": self.peak,
             "peak_prepared_bytes": self.peak,
         }

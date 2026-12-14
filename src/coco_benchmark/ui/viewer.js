@@ -74,6 +74,12 @@ function switchScope(useWindow){
   $("scope").textContent=fmt(start/1000,3)+" – "+fmt(end/1000,3)+" s　·　计划 "+count+" 条　·　成功 "+success+" 条";
   $("badges").replaceChildren(badge(data.status),badge(view.decision,(s.steady?"综合判定 ":"SLA ")+statusText[view.decision]),
     badge(data.client.healthy?"pass":"fail",data.client.healthy?"客户端正常":"调度迟到"));
+  const stop=view.early_stop;
+  $("trace").textContent=stop?"已完成部分":"整轮";
+  if(stop){
+    $("badges").prepend(badge("partial","提前终止 · 部分报告"));
+    $("scope").textContent=fmt(end/1000,3)+" s　·　计划 "+stop.planned+" 条　·　已发出 "+stop.started+"　·　已完成 "+count+"（成功 "+success+"，失败 "+(count-success)+"）　·　已取消 "+stop.cancelled+"　·　未发出 "+stop.not_started;
+  }
   if(data.backpressure)$("badges").append(badge("partial","事件队列背压"));
   const box=$("waves"), steady=s.steady;
   box.hidden=!steady;
@@ -82,22 +88,23 @@ function switchScope(useWindow){
     line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,"单请求 SLA "+statusText[steady.sla]));
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
+    if(stop)box.append(el("p",count?"下方指标与图表只统计已完成的请求（含预热），吞吐按开始至终止的时长计算。取消不计为失败，部分结果不能证明整轮达标。":"没有已完成的请求，无法判定性能。"));
     const detail=el("details");
     const mode=t.schedule||"waves", unit=mode==="waves"?"轮":"组";
     const label={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"}[mode];
     const pacing=t.requests_per_second?" · "+t.requests_per_second+" RPS":"";
-    detail.append(el("summary",label+pacing+" · 并发 "+t.concurrency+" · 测量 "+steady.waves.length+" "+unit+" · 预热"+(steady.warmup_ok?"成功":"失败")+"。下方整轮指标含预热。展开明细"));
+    detail.append(el("summary",label+pacing+" · 并发 "+t.concurrency+" · 测量 "+steady.waves.length+" "+unit+" · 预热"+(steady.warmup_ok==null?"未完成":steady.warmup_ok?"成功":"失败")+"。下方指标含预热。展开明细"));
     if(mode!=="waves")detail.append(el("p","每 "+t.concurrency+" 条测量请求按计划编号归为一组，仅用于统计，各组可重叠。"));
     for(const w of steady.waves)detail.append(el("p","第 "+w.wave+" "+unit+"　缓存达标 "+w.hits+"/"+(w.size??t.concurrency)+"　未知 "+w.unknown+"　范围 "+pct(w.low)+" – "+pct(w.high)+"　SLA "+statusText[w.sla]+"　发起时间差 "+fmt(w.skew_ms)+" ms"));
     box.append(detail);
   }
   $("stats").replaceChildren();
-  const source=measured?"测量窗":"整轮";
+  const source=measured?"测量窗":stop?"终止前":"整轮";
   const gates=Object.entries(s.window_checks).map(([k,v])=>k+" · "+statusText[v]).join("\n");
   const cards=[
     ["完成 QPS",fmt(rates.completed_qps),"共 "+complete+" 条完成",source+"内终止的请求数（含失败）除以 "+fmt(view.duration_ms,3)+" ms 对应的秒数。"],
     ["Goodput QPS",fmt(rates.goodput_qps),(measured?view.events.goodput:s.goodput_requests)+" 条达标完成",source+"内成功且满足单请求延迟门槛的完成数除以时长（秒）。分子按完成时间归属。"],
-    ["联合达标率",pct(s.goodput_ratio),s.goodput_requests+" / "+count+" 条计划","计划组中满足全部必需门槛的请求比例。未知 "+s.goodput_unknown+" 条。"+(c?"排空完成 "+c.completed_in_drain+" 条，截止未完成 "+c.unfinished+" 条。":"")+"\n"+gates],
+    ["联合达标率",pct(count?s.goodput_ratio:null),s.goodput_requests+" / "+count+(stop?" 条已完成":" 条计划"),(stop?"已完成请求":"计划组")+"中满足全部必需门槛的请求比例。未知 "+s.goodput_unknown+" 条。"+(c?"排空完成 "+c.completed_in_drain+" 条，截止未完成 "+c.unfinished+" 条。":"")+"\n"+gates],
     ["TTFT p90",fmt(s.ttft_p90_ms),s.ttft_samples+" 条有效样本","成功计划样本从尝试开始到首个有效输出的第 90 百分位（ms）。单请求上限 "+s.thresholds.ttft_ms+" ms。","ms"],
     ["输出 TPS",fmt(rates.output_tps),rates.output_usage_samples+" / "+valid+" 条有用量","成功完成的输出 token 总量除以时长（秒）。缺少 usage 时显示未知。"],
     ["平均在途",fmt(rates.mean_in_flight),"峰值 "+(rates.peak_in_flight??"未知"),"客户端尝试区间与"+source+"的交集累计时长除以观察时长。不能据此推断服务端运行数。\n整轮最大调度迟到 "+fmt(data.client.max_dispatch_lag_ms)+" ms。"]

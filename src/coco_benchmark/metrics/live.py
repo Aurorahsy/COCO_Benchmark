@@ -14,11 +14,29 @@ class LiveMetrics:
     def __init__(self, plan):
         self.plan = plan
         self.lock = Lock()
+        self.stop_ns = self.early_stop = None
         self.origin = self.end = None
         self.active = {}
         self.peak = self.wave = self.done = self.failed = self.warmup_done = 0
         self.ttft_sum = self.tpot_sum = self.output = 0
         self.firsts = self.decodes = self.usage = 0
+
+    def request_stop(self):
+        # Also called from the CLI signal handler. Never wait on the consumer lock.
+        if self.stop_ns is None:
+            self.stop_ns = perf_counter_ns()
+
+    def stopping(self):
+        return self.stop_ns is not None
+
+    def finish_partial(self, info, start_ns, summaries):
+        with self.lock:
+            self.early_stop = info
+            self.origin, self.end = start_ns, info["end_ns"]
+            self.active.clear()
+            # First output may already have arrived on a cancelled stream.
+            firsts = [x.ttft_ms for x in summaries if x.ttft_ms is not None]
+            self.firsts, self.ttft_sum = len(firsts), sum(firsts)
 
     def observe(self, event, index, summary=None):
         kind = event.event_type
@@ -67,7 +85,7 @@ class LiveMetrics:
 
     def snapshot(self):
         with self.lock:
-            end = self.end if self.done == self.plan.total else perf_counter_ns()
+            end = self.end if self.early_stop or self.done == self.plan.total else perf_counter_ns()
             elapsed = max(0, end - self.origin) / 1e9 if self.origin is not None else 0
             return {
                 "total": self.plan.total,
@@ -75,7 +93,11 @@ class LiveMetrics:
                 "failed": self.failed,
                 "schedule": self.plan.schedule,
                 "requests_per_second": self.plan.requests_per_second,
-                "started": self.done + len(self.active),
+                "stopping": self.stopping(),
+                "early_stop": self.early_stop,
+                "started": self.early_stop["started"]
+                if self.early_stop
+                else self.done + len(self.active),
                 "warmup_done": self.warmup_done,
                 "wave": self.wave,
                 "rounds": self.plan.rounds,
@@ -103,6 +125,9 @@ class LiveMetrics:
             phase = f"{name} 已发 {s['started']} 预热完成 {s['warmup_done']}/{s['concurrency']}"
             if s["started"] == s["total"] and s["active"]:
                 phase += " 排空中"
+
+        if s["stopping"] and s["done"] < s["total"]:
+            phase = "已提前终止" if s["early_stop"] else "正在终止并生成报告"
 
         def metric(k):
             return "—" if s[k] is None else f"{s[k]:.2f}"

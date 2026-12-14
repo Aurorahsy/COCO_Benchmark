@@ -8,7 +8,8 @@ function scheduleText(plan){
 }
 function currentPhase(row){
   if(row.state==="failed")return "执行中断";
-  if(row.state==="finished")return "已完成";
+  if(row.state==="finished")return row.early_stop?"已提前终止":"已完成";
+  if(row.stopping)return row.early_stop?"正在核验部分报告":"正在终止";
   if(row.external)return row.wave?"测量中":"预热中";
   if(row.done===row.total)return "正在核验报告";
   if(row.schedule==="waves")return row.wave?"测量第 "+row.wave+" / "+row.rounds+" 轮":"预热中";
@@ -302,14 +303,36 @@ function updateCharts(s){
   }
   if(!selection)for(const c of charts)c.svg.setAttribute("aria-valuenow",samples.length);
 }
+let stopPending=null, currentJob=null;
+$("stopRun").onclick=async()=>{
+  const job=currentJob;
+  if(!running||!job||stopPending===job||$("stopRun").disabled)return;
+  if(!confirm("提前终止任务 "+job.slice(0,8)+"？将停止发送新请求，取消在途请求，并只用已完成的请求生成报告。已发出的请求仍可能产生费用。"))return;
+  stopPending=job;
+  $("stopRun").disabled=true;
+  $("livePhase").textContent="正在终止";
+  try{await post("stop",{job_id:job})}
+  catch(e){
+    if(currentJob===job&&running){
+      stopPending=null;
+      $("stopRun").disabled=false;
+      $("livePhase").textContent="未确认终止";
+      $("liveHint").textContent=e.message+"，请检查任务状态后重试。";
+    }
+  }
+};
 function display(s){
   running=s.state==="running";
+  currentJob=running&&!s.external?s.job_id:null;
+  $("stopRun").hidden=!currentJob||s.done===s.total;
+  $("stopRun").disabled=!!s.stopping||stopPending===currentJob;
   $("live").hidden=false;
   if(running)$("setup").hidden=true;
   $("liveTitle").textContent=running?"压测进行中":s.state==="failed"?"执行中断":"压测完成";
   $("liveModel").textContent=s.external?"只读跟踪 · "+s.job_id:s.model+" · 任务 "+s.job_id.slice(0,8)+" · 输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens)+(s.force_max?" · 强制输出":" · 允许提前结束");
   if(!s.external)$("liveModel").textContent+=" · "+scheduleText(s);
   $("livePhase").textContent=running?currentPhase(s):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");
+  if(running&&stopPending===s.job_id&&!s.stopping)$("livePhase").textContent="正在终止";
   if(s.external){
     $("liveTitle").textContent=running?"跟踪已有压测":"已生成回执";
     $("livePhase").textContent=running?currentPhase(s):"请打开报告核验";
@@ -319,9 +342,18 @@ function display(s){
   if(s.total)$("fill").style.width=100*s.done/s.total+"%";
   $("elapsed").textContent="已用 "+fmt(s.elapsed,1)+" 秒";
   $("reportLink").hidden=s.state!=="finished";
+  $("reportLink").textContent=s.early_stop?"查看部分报告 →":s.external?"查看报告 →":"查看完整报告 →";
   if(s.state==="finished")$("reportLink").href="/#"+s.index;
   updateCharts(s);
   $("liveHint").textContent=s.message||"每秒更新 · 曲线保留最近 60 次采样。含预热，TPS 按已成功完成请求的输出用量累计计算。— 表示尚无有效样本。";
+  if(s.early_stop&&s.state!=="failed"){
+    $("liveCount").textContent+="　已取消 "+s.early_stop.cancelled+"　未发出 "+s.early_stop.not_started;
+    if(!running){
+      $("liveTitle").textContent="压测已提前终止";
+      $("livePhase").textContent="部分报告已核验";
+    }
+    $("liveHint").textContent=s.done?"仅统计已完成请求，含预热。取消的请求不计入失败，未完成整个计划。":"尚无已完成请求。报告仅记录终止情况，无法判定性能。";
+  }
 }
 async function monitor(){
   let state;

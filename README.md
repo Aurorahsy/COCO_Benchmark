@@ -89,6 +89,12 @@ coco-benchmark studio
 - TTFT 以首个文本、推理或工具增量所在分片为准。TPOT 统计成功且有有效输出用量的请求。输出 TPS 为成功结束请求的已知输出 token 总量除以运行秒数，完成 QPS 包括失败请求。流尚未结束时 TPS 可能滞后。
 - 若另一个本机进程正在运行稳态压测，可用 `coco-benchmark studio --port 8733 --output-dir results --follow-run <运行目录的 UUID>` 只读跟踪。保留原进程。该模式按已落盘的事件和请求摘要更新，TTFT 仅覆盖已结束请求，可能有写盘延迟，总量以最终报告为准。无法从日志恢复已停止的执行进程。
 
+### 提前终止并生成报告
+
+在运行面板右上角点击 **提前终止并生成报告** 并确认。工作台停止补发、取消在途请求，写完记录并核验后显示 **查看部分报告**。等待期间可以刷新。只有启动任务的新版工作台能终止该任务，旧进程及 `--follow-run` 只读跟踪没有此按钮。已发出的请求仍可能在服务端继续执行或计费。
+
+例如总计划 40 条，终止前已发出 20 条、完成 17 条。报告列出完成 17 条、取消 3 条、未发出 20 条。真实失败计入已完成，取消和未发出均不计入失败。TTFT、TPOT、用量和请求明细只使用已完成记录。QPS 与 TPS 按开始到终止的实际时长折算，包含预热。稳态命中率仅用已完成的测量请求。部分报告保留明确失败，其他情况显示证据不足，不判整轮达标。未完成任何请求时仍保存终止记录。
+
 ## CLI 快速指南
 
 ### 搜索和使用预设
@@ -165,6 +171,8 @@ coco-benchmark steady silicon --execute
 coco-benchmark steady --config bench.yaml --execute
 coco-benchmark steady silicon --alias qwen7b --model Qwen/Qwen2.5-7B-Instruct --execute
 ```
+
+运行 `steady --execute` 时，进度开始后按一次 **Ctrl+C** 可[提前终止并生成报告](#提前终止并生成报告)。请等终端打印结果目录，退出码为 `130`。用 `coco-benchmark report results/<run-id>` 查看统计和 `early_stop` 计数。运行 `studio` 的终端用 Ctrl+C 退出工作台，Web 任务请使用页面按钮。
 
 执行期间每秒向标准错误打印调度进度、完成数、失败数、在途数、TTFT、TPOT、输出 TPS 和耗时。可用 `--endpoint` 临时修改标准地址，修改后需重新输入密钥或显式指定匹配的 `--key-profile`。退出码 0 表示预览成功或稳态通过，1 表示未达标，2 表示配置或运行错误，3 表示缺少判定证据。执行结束打印结果路径，可用 `coco-benchmark ui results` 查看，或用 `coco-benchmark verify results/<run-id>` 离线核验。
 

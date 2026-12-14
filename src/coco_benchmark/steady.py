@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import signal
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -50,17 +52,25 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
     audit = inspect_run(path)
     if audit["status"] != "verified":
         raise ValueError("steady report verification failed")
-    return dict(run_id=run_id, **audit["report"]["sla"]["steady"])
+    result = dict(run_id=run_id, **audit["report"]["sla"]["steady"])
+    if "early_stop" in audit["report"]:
+        result["early_stop"] = audit["report"]["early_stop"]
+    return result
 
 
 async def _run_progress(exp, specs, key):
     metrics = LiveMetrics(exp.plan)
     progress = asyncio.create_task(metrics.watch())
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGINT, lambda *_: metrics.request_stop())
     try:
         return await execute(exp, specs, key, live=metrics)
     finally:
         progress.cancel()
         await asyncio.gather(progress, return_exceptions=True)
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
         metrics.print_progress()
 
 
@@ -159,7 +169,15 @@ def cli(args):
         if "profile" in exp.auth
         else resolve_api_key(**exp.auth)
     )
+    print("压测期间按 Ctrl+C 可提前终止并生成部分报告。", file=sys.stderr)
     result = asyncio.run(_run_progress(exp, specs, key))
     print(json.dumps(result, indent=2))
     print(exp.output / result["run_id"])
+    if stop := result.get("early_stop"):
+        print(
+            f"已提前终止，部分报告已核验。完成 {stop['completed']}/{stop['planned']}，"
+            f"取消 {stop['cancelled']}，未发出 {stop['not_started']}。",
+            file=sys.stderr,
+        )
+        return 130
     return {"pass": 0, "fail": 1, "unknown": 3}[result["decision"]]
