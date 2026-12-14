@@ -60,6 +60,10 @@ def load_build_config(path: Path) -> dict[str, Any]:
     tokenization = dataset.get("tokenization", {})
     if not isinstance(tokenization, Mapping):
         raise TypeError("dataset.tokenization must be a mapping")
+    if isinstance(tokenization, dict) and tokenization.get("template_path"):
+        tokenization["template_path"] = str(
+            (path.parent / Path(tokenization["template_path"]).expanduser()).resolve()
+        )
     if isinstance(tokenization, dict) and tokenization.get("model_path"):
         configured_path = Path(str(tokenization["model_path"])).expanduser()
         resolved = (

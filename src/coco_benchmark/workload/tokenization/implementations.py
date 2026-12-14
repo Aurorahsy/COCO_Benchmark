@@ -10,6 +10,8 @@ from typing import Any
 
 from coco_benchmark.domain.chat import tool_calls, tool_schema
 
+from . import deepseek_v4
+
 
 class SimpleTokenizer:
     """Deterministic development tokenizer; never represents a deployed model."""
@@ -52,6 +54,8 @@ class HuggingFaceTokenizer:
         fingerprint_id: str | None = None,
         trust_remote_code: bool = False,
         local_files_only: bool = False,
+        template_path: Path | None = None,
+        template_hub: dict | None = None,
     ) -> None:
         try:
             from transformers import AutoTokenizer
@@ -68,11 +72,27 @@ class HuggingFaceTokenizer:
             trust_remote_code=trust_remote_code,
             local_files_only=local_files_only,
         )
+        if template_path is not None:
+            self._tokenizer.chat_template = template_path.read_text("utf-8")
         template = self._tokenizer.chat_template or ""
         vocab = self._tokenizer.get_vocab() if hasattr(self._tokenizer, "get_vocab") else {}
+        self._v4 = None
+        self.counting_mode = "仓库聊天模板" if template_path is None else "本地聊天模板"
+        if not template or (isinstance(template, str) and not template.strip()):
+            if template_path is not None or not deepseek_v4.matches(model, vocab):
+                raise ValueError(
+                    "该词表缺少聊天模板。请选择带模板的 Instruct 仓库，或在 YAML 中设置 tokenizer.template_path。无工具和历史时可显式选择仅正文计数。"
+                )
+            if not local_files_only and template_hub is None:
+                template_hub = {}
+            self._v4 = deepseek_v4.V4Chat(model, template_hub)
+            template = "deepseek-v4-chat:v1:" + deepseek_v4.DIGEST
+            self.counting_mode = "DeepSeek V4 · Chat 非思考模式（本地估算）"
         identity_bytes = json.dumps([template, vocab], sort_keys=True).encode("utf-8")
         digest = sha256(identity_bytes).hexdigest()[:16]
         identity = fingerprint_id or model
+        if self._v4:
+            identity += ":deepseek-v4-chat-v1"
         self._fingerprint = f"huggingface:{identity}:{revision or 'default'}:{digest}"
 
     @property
@@ -81,7 +101,7 @@ class HuggingFaceTokenizer:
 
     @property
     def production_grade(self) -> bool:
-        return True
+        return self._v4 is None
 
     def count_request(self, messages, tools) -> int:
         return len(self.token_ids(messages, tools))
@@ -91,6 +111,9 @@ class HuggingFaceTokenizer:
         messages: Sequence[Mapping[str, Any]],
         tools: Sequence[Mapping[str, Any]],
     ) -> list[int]:
+        if getattr(self, "_v4", None) is not None:
+            prompt = self._v4.render(messages, tools)
+            return self._tokenizer.encode(prompt, add_special_tokens=False)
         kwargs: dict[str, Any] = {
             "tokenize": True,
             "add_generation_prompt": True,
@@ -176,6 +199,7 @@ def create_tokenizer(config: Mapping[str, Any]):
             source,
             config.get("revision"),
             fingerprint_id=fingerprint_id,
+            template_path=Path(config["template_path"]) if config.get("template_path") else None,
             trust_remote_code=bool(config.get("trust_remote_code", False)),
             local_files_only=bool(config.get("local_files_only", bool(model_path))),
         )

@@ -49,6 +49,10 @@ main{padding-bottom:36px}
 <label class="full">词表来源<select id="source"></select></label>
 <div class="full" id="remote"><label>权重仓库链接或模型 ID<input id="repo" placeholder="https://huggingface.co/组织/模型" spellcheck="false"></label>
 <div id="aliasRow"><input id="alias" aria-label="词表别名" placeholder="词表别名，例如 qwen7b"><button id="save">保存别名</button></div></div>
+<label class="full" id="modeField">输入计数方式<select id="countMode">
+<option value="auto">自动识别聊天模板（含 DeepSeek V4）</option>
+<option value="body">仅正文 · 不计模板，不能带工具或历史</option>
+</select></label>
 <small class="full" id="hint"></small>
 <details class="full" id="toolPanel"><summary>工具定义与调用历史（可选）</summary>
 <label>工具上下文 JSON<textarea rows="8" spellcheck="false" id="context" placeholder='{"tools":[],"history":[]}' style="font:13px/1.6 monospace;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;resize:vertical"></textarea></label>

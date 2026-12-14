@@ -49,7 +49,7 @@ class Studio:
             if set(body) - {"endpoint", "api_url", "model", "tokenizer", "load", "context"}:
                 raise ValueError("invalid browser config")
             tok = body["tokenizer"]
-            if not isinstance(tok, dict) or set(tok) - {"alias", "repo", "simple"}:
+            if not isinstance(tok, dict) or set(tok) - {"alias", "repo", "simple", "body_only"}:
                 raise ValueError("use a repository, saved alias or development tokenizer")
             exp = prepare({**body, "output_dir": str(self.root)})
             specs = build_waves(exp.plan, exp.tokenizer, exp.context)

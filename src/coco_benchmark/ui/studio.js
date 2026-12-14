@@ -20,6 +20,7 @@ function selectPreset(){
   $("toolPanel").open=!!raw.context;
   $("endpoint").value=raw.endpoint;$("kind").value="endpoint";$("model").value=raw.model;
   $("key").value="";$("anonymous").checked=false;
+  $("countMode").value=raw.tokenizer.body_only?"body":"auto";
   $("source").value=raw.tokenizer.simple?"simple":"repo";$("repo").value=raw.tokenizer.repo||"";
   for(const k of keys)$(k).value=raw.load[k]*(["ratio","tolerance"].includes(k)?100:1);
   update();
@@ -27,6 +28,7 @@ function selectPreset(){
 function config(){
   const source=$("source").value;
   const tokenizer=source==="simple"?{simple:true}:source==="repo"?{repo:$("repo").value.trim()}:{alias:source.slice(1)};
+  if(source!=="simple"&&$("countMode").value==="body")tokenizer.body_only=true;
   const load=Object.fromEntries(keys.map(k=>[k,$(k).valueAsNumber/(["ratio","tolerance"].includes(k)?100:1)]));
   return {[$("kind").value]:$("endpoint").value.trim(),model:$("model").value.trim(),tokenizer,load};
 }
@@ -37,7 +39,10 @@ function update(e){
   preview=null;$("run").disabled=true;$("export").hidden=true;note("");
   const s=$("source").value;
   $("remote").hidden=s!=="repo";
+  $("modeField").hidden=s==="simple";
+  if(e?.target.id==="source")$("countMode").value="auto";
   $("hint").textContent=s==="simple"?"开发词表只适合演练，不能代表部署模型的真实输入长度。":s==="repo"?"只下载分词与模板文件。别名保存在本地，不包含 API Key。":aliases[s.slice(1)];
+  if(s!=="simple"&&$("countMode").value==="body")$("hint").textContent="仅用于单条正文估算，服务端实际输入还包含模板开销。";
   const v=config().load,n=v.concurrency*(1+v.rounds);
   const fmt=x=>Number.isFinite(x)?x.toLocaleString("zh-CN"):"—";
   $("total").textContent=fmt(n);
@@ -67,7 +72,7 @@ $("preview").onclick=()=>busy(async()=>{
   if($("context").value.trim())cfg.context=JSON.parse($("context").value);
   preview=await post("preview",cfg);
   $("shared").textContent=preview.shared+" tokens";
-  note("校验通过 · "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+preview.history_calls+" 次历史调用\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
+  note("校验通过 · "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+preview.history_calls+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
 });
 $("export").onclick=()=>{
   const url=URL.createObjectURL(new Blob([preview.yaml],{type:"text/yaml"}));

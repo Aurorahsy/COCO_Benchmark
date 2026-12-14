@@ -116,6 +116,7 @@ def load_tokenizer(cfg, base):
         "revision",
         "cache_dir",
         "body_only",
+        "template_path",
         "simple",
     }:
         raise ValueError("invalid tokenizer fields")
@@ -125,8 +126,12 @@ def load_tokenizer(cfg, base):
         raise ValueError("choose one tokenizer path, repo or alias")
     if type(cfg.get("body_only", False)) is not bool:
         raise ValueError("body_only must be boolean")
+    template_path = _path(base, cfg["template_path"]) if "template_path" in cfg else None
+    if template_path and cfg.get("body_only"):
+        raise ValueError("template_path conflicts with body_only")
+    hub = None
     if "path" in cfg:
-        if set(cfg) - {"path", "body_only"}:
+        if set(cfg) - {"path", "body_only", "template_path"}:
             raise ValueError("local tokenizer cannot use remote options")
         path = _path(base, cfg["path"])
         identity = "local:" + path.name
@@ -142,6 +147,7 @@ def load_tokenizer(cfg, base):
         if "endpoint" in cfg:
             endpoint = normalize_endpoint(cfg["endpoint"], exact=True).rstrip("/")
         cache = _path(base, cfg["cache_dir"]) if "cache_dir" in cfg else None
+        hub = {"endpoint": endpoint, "cache_dir": cache}
         path = Path(
             snapshot_download(
                 repo_id=repo,
@@ -161,6 +167,8 @@ def load_tokenizer(cfg, base):
                     "vocab.txt",
                     "merges.txt",
                     "chat_template.jinja",
+                    "chat_templates/*.jinja",
+                    "additional_chat_templates/*.jinja",
                     "*.tiktoken",
                 ],
             )
@@ -168,7 +176,13 @@ def load_tokenizer(cfg, base):
         identity = f"{repo}@{path.name}"
     if cfg.get("body_only"):
         return BodyTokenizer(path)
-    return HuggingFaceTokenizer(str(path), fingerprint_id=identity, local_files_only=True)
+    return HuggingFaceTokenizer(
+        str(path),
+        fingerprint_id=identity,
+        local_files_only=True,
+        template_path=template_path,
+        template_hub=hub,
+    )
 
 
 @dataclass
@@ -190,6 +204,11 @@ class Experiment:
             "model": self.model,
             "plan": asdict(self.plan),
             "tokenizer": self.tokenizer.fingerprint,
+            "counting_mode": getattr(
+                self.tokenizer,
+                "counting_mode",
+                "仅正文（不含模板）" if isinstance(self.tokenizer, BodyTokenizer) else "开发词表",
+            ),
             "shared": self.plan.shared,
             "tools": len(self.context["tools"]),
             "history_calls": sum(len(m.get("tool_calls", [])) for m in self.context["history"]),
@@ -246,8 +265,8 @@ def prepare(raw, base=Path(".")):
     context = raw.get("context", {})
     if not isinstance(context, dict) or set(context) - {"tools", "history"}:
         raise ValueError("context expects tools and history")
-    if context and isinstance(tokenizer, BodyTokenizer):
-        raise ValueError("tool context requires a chat template")
+    if (context.get("tools") or context.get("history")) and isinstance(tokenizer, BodyTokenizer):
+        raise ValueError("仅正文模式无法统计工具和历史消息，请改用完整聊天模板。")
     context = {
         "tools": [tool_schema(t) for t in context.get("tools", [])],
         "history": history_messages(context.get("history", [])),

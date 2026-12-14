@@ -139,6 +139,15 @@ load:
 - 认证四选一，支持 `{prompt: true}`、`{env: SILICONFLOW_API_KEY}`、`{file: ./.private/key.txt}`、`{disabled: true}`。请勿把明文 Key 写进 YAML。使用环境变量时需事先在本地设置对应变量。
 - 工具上下文可参考 [tools.yaml](src/coco_benchmark/config/presets/tools.yaml)。`context.tools` 和 `context.history` 一起参与模板计数。历史调用保留函数名、JSON 参数和关联 ID。工具结果用字符串传入。工作台只回放历史，不执行工具。旧渐进链同样支持 `dataset.assets.history`。
 
+### 缺少聊天模板怎么办
+
+遇到 `tokenizer.chat_template is not set` 时，先确认选择的词表与部署模型匹配。更新代码后重启已有的 Studio 进程，刷新页面，重新选择词表别名并点击「校验并预览」。
+
+- DeepSeek V4 保持「自动识别聊天模板」即可。仓库未提供模板时，根据模型类型和特殊 token 启用 [V4 Chat 格式](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/tree/main/encoding) 的本地非思考模式估算。已有别名可继续用。模型名仍需单独填写。该选项不改变服务端思考设置，实际输入和缓存命中以服务端 usage 为准。
+- V4 带工具的请求会计入定义、DSML 参数和工具结果。首次远程预览可能读取[固定版本的编码文件](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/encoding/encoding_dsv4.py)，校验 SHA-256 后只提取工具提示文本，不执行该文件。使用本地词表目录时需把该文件放在目录下的 `encoding/encoding_dsv4.py`。
+- 其他缺模板的仓库可通过 YAML 指定与部署匹配的可信 Jinja 文件，例如 `tokenizer: {path: ./model, template_path: ./chat_template.jinja}`。使用 `repo` 或 `alias` 时也可指定 `template_path`，相对路径以 YAML 所在目录为准。旧版 build-dataset 对应字段为 `dataset.tokenization.template_path`。
+- 只需估算单条正文时，在工作台显式选择「仅正文」或设置 `body_only: true`，需要 tokenizer.json。此模式不包含模板或特殊标记，不支持工具和历史消息。不会自动降级为正文计数。
+
 ### 如何判断稳态
 
 每个线程使用独立 HTTP 会话，先预热一个前缀。全组完成上一轮后才发下一轮。按完整输入 token 校验，每条测量请求与本线程之前任一条的最长公共前缀都等于目标长度，各线程前缀不同。每次新建计划会更换前缀标识，降低跨实验复用。若模板、长度或可用分叉词不满足条件，预览会拒绝发压。
