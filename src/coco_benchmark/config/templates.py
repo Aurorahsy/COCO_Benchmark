@@ -57,25 +57,13 @@ def portable(raw):
     load = cfg.get("load", {})
     if not isinstance(load, dict):
         raise TypeError("load must be a mapping")
-    plan = SteadyPlan(**load)
-    cfg["load"] = {
-        k: getattr(plan, k)
-        for k in (
-            "concurrency",
-            "input_tokens",
-            "max_output_tokens",
-            "ratio",
-            "tolerance",
-            "force_max",
-            "schedule",
-        )
-    }
-    if plan.paced:
-        cfg["load"].update(requests_per_second=plan.requests_per_second, seed=plan.seed)
-    if plan.total_requests is not None:
-        cfg["load"]["total_requests"] = plan.total
-    else:
-        cfg["load"]["rounds"] = plan.rounds
+    plan = SteadyPlan.from_load(load)
+    settings = plan.settings()
+    if not plan.paced:
+        settings.pop("requests_per_second")
+        settings.pop("seed")
+    settings.pop("rounds" if plan.total_requests is not None else "total_requests")
+    cfg["load"] = settings
     if not isinstance(cfg.get("context", {}), dict) or set(cfg.get("context", {})) - {
         "history",
         "tools",

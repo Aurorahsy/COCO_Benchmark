@@ -98,7 +98,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     steady.add_argument("--rps", type=float, help="target requests/s for steady or poisson")
     steady.add_argument("--seed", type=int, help="Poisson arrival seed (default 42)")
-    steady.add_argument("--max-output-tokens", type=int)
+    lengths = steady.add_mutually_exclusive_group()
+    lengths.add_argument("--input-tokens", type=int, help="switch to fixed input length")
+    lengths.add_argument(
+        "--bucket",
+        action="append",
+        metavar="INPUT:WEIGHT[:OUTPUT]",
+        help="repeat for mixed lengths, e.g. --bucket 512:0.7:128 --bucket 2048:0.3:32",
+    )
+    steady.add_argument("--max-output-tokens", type=int, help="override all output limits")
     size = steady.add_mutually_exclusive_group()
     size.add_argument("--total-requests", type=int, help="total including one warm-up per lane")
     size.add_argument("--rounds", type=int, help="measurement groups of concurrency requests")

@@ -342,6 +342,8 @@ coco-benchmark report results/window-demo
 
 `coco-benchmark steady smoke --concurrency 10 --total-requests 40` 默认预览持续并发。按 [请求调度](../README.md#请求调度) 选择等间隔、泊松到达或旧版同步轮次。使用 `--execute` 才会发压。
 
+使用 `coco-benchmark steady mixed` 预览 70 条短输入、30 条长输入和 2 条预热。工作台可在「输入长度分布」选择「长短混合」。详见[配置各档占比与输出上限](../README.md#长短混合)。在核验结果的 `sla.steady.buckets` 中，`measured` 是计划测量条数，`completed` 是实际完成测量条数，`warmup_completed` 单独列出。
+
 工作台点击「提前终止并生成报告」，或在 `steady --execute` 运行期间按 Ctrl+C，等待核验完成。CLI 返回 130 并打印报告目录。详见[提前终止并生成报告](../README.md#提前终止并生成报告)。
 
 ### 离线报告界面

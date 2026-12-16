@@ -213,3 +213,55 @@ test("saving a credential records its owner and saving a plan excludes credentia
   assert.equal(get("auth").value,"@fresh");
   assert.equal(get("preset").value,"reusable");
 });
+
+test("mixed template, uniform output and dynamic buckets retain the chosen owner",async()=>{
+  const {ctx,get}=dashboard(), options=savedOptions();
+  const buckets=[{input_tokens:512,weight:.7,max_output_tokens:128},
+    {input_tokens:2048,weight:.3,max_output_tokens:32}];
+  options.presets.mixed={...options.presets.silicon,
+    load:{buckets,concurrency:1,rounds:10,ratio:.75,tolerance:.02}};
+  let scheduled,request;
+  ctx.setTimeout=callback=>{scheduled=callback;return 1};
+  ctx.clearTimeout=()=>{};
+  ctx.fetch=async(url,init)=>{
+    if(url==="/options")return {ok:true,json:async()=>options};
+    assert.equal(url,"/distribution");
+    request=JSON.parse(init.body);
+    return {ok:true,json:async()=>({input_total:12288,output_limit:1152,
+      distribution:buckets.map((b,i)=>({...b,shared:b.input_tokens*.75,warmup:1,measured:i?3:7}))})};
+  };
+  await ctx.loadOptions(true);
+  get("auth").value="@qa";
+  ctx.selectTemplate("mixed");
+  assert.equal(get("total_requests").value,12);
+  assert.equal(get("capField").hidden,true);
+  assert.match(get("mix").textContent,/2 条预热.*10 条测量/);
+  await scheduled();
+  assert.deepEqual(request.buckets,buckets);
+  assert.equal(request.auth,undefined);
+  assert.equal(request.input_tokens,undefined);
+  assert.equal(request.max_output_tokens,undefined);
+  assert.match(get("bucketSummary").children[1].children[0].textContent,/3 条测量/);
+  get("outputMode").value="uniform";
+  get("max_output_tokens").value=64;
+  get("schedule").value="poisson";
+  ctx.update();
+  const load=ctx.config().load;
+  assert.equal(load.max_output_tokens,64);
+  assert.equal(load.buckets[1].max_output_tokens,undefined);
+  assert.equal(load.buckets[0].weight,.7);
+  assert.equal(get("capField").hidden,false);
+  get("addBucket").onclick();
+  assert.equal(ctx.config().load.buckets.length,3);
+  get("bucketRows").children[2].children.at(-1).onclick();
+  assert.equal(ctx.config().load.buckets.length,2);
+  get("lengthMode").value="fixed";
+  ctx.update();
+  assert.equal(ctx.config().load.buckets,undefined);
+  assert.equal(get("bucketEditor").hidden,true);
+  assert.equal(get("auth").value,"@qa");
+  get("lengthMode").value="mixed";
+  get("outputMode").value="per";
+  ctx.update();
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.config().load.buckets)),buckets);
+});

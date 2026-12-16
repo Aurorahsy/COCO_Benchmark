@@ -89,6 +89,23 @@ function switchScope(useWindow){
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     if(stop)box.append(el("p",count?"下方指标与图表只统计已完成的请求（含预热），吞吐按开始至终止的时长计算。取消不计为失败，部分结果不能证明整轮达标。":"没有已完成的请求，无法判定性能。"));
+    if(steady.buckets){
+      const wrap=el("div",null,"scroll"), table=el("table");
+      function row(tag,values){
+        const tr=el("tr");
+        for(const value of values)tr.append(el(tag,value));
+        table.append(tr);
+      }
+      row("th",["输入 → 上限","目标占比","前缀","预热","测量","成功","缓存达标","缓存未知","TTFT P90 · ms","TPOT P90 · ms","输入偏差 / 未知","强制输出偏差 / 输出未知"]);
+      for(const b of steady.buckets){
+        row("td",[fmt(b.input_tokens,0)+" → "+fmt(b.max_output_tokens,0),pct(b.weight),b.shared,
+          b.warmup_completed+" / "+b.warmup,b.completed+" / "+b.measured,b.successful,b.hits,b.unknown,
+          fmt(b.ttft_p90_ms),fmt(b.tpot_p90_ms),b.input_mismatch+" / "+b.input_unknown,
+          (b.output_mismatch??"—")+" / "+b.output_unknown]);
+      }
+      wrap.append(table);
+      box.append(el("h3","分档测量"),el("p","预热和测量显示已完成数 / 计划数。缓存统计只含测量请求，延迟和用量偏差只含成功的测量请求。"),wrap);
+    }
     const detail=el("details");
     const mode=t.schedule||"waves", unit=mode==="waves"?"轮":"组";
     const label={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"}[mode];

@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack
+from heapq import heappop, heappush
 from threading import Thread
 from time import perf_counter_ns
 
@@ -62,20 +63,22 @@ class WaveScheduler:
     def __init__(self, plan, limits, compile_one, factory, stopping=lambda: False):
         self.stopping = stopping
         self.interrupt = asyncio.Event()
+        self.changed = asyncio.Event()
         self.plan, self.limits, self.compile_one, self.factory = plan, limits, compile_one, factory
 
     def batches(self):
-        for start in range(0, self.plan.total, self.plan.concurrency):
+        start = 0
+        while start < self.plan.total:
+            boundary = self.plan.warmup if start < self.plan.warmup else self.plan.total
+            end = min(start + self.plan.concurrency, boundary)
             if self.stopping():
                 return
-            batch = [
-                (i, self.compile_one(i))
-                for i in range(start, min(start + self.plan.concurrency, self.plan.total))
-            ]
+            batch = [(i, self.compile_one(i)) for i in range(start, end)]
             size = sum(len(req.encoded_body) for _, req in batch)
             if size > min(self.limits.prepared_bytes, self.limits.in_flight_bytes):
                 raise ValueError("wave exceeds replay byte limit")
             yield batch, size
+            start = end
 
     def preflight(self):
         if self.plan.schedule == "waves":
@@ -104,15 +107,31 @@ class WaveScheduler:
         while not self.stopping():
             await asyncio.sleep(0.05)
         self.interrupt.set()
+        self.changed.set()
         # Cancel inside the owning loop and await dispatch to completion so the
         # final event reaches the telemetry queue before it is closed.
         for lane in lanes:
             lane.loop.call_soon_threadsafe(lane.interrupt)
 
     async def _refill(self, lanes, send):
-        # Only the owner loop advances this iterator. Fast workers can consume all
-        # remaining work even when another worker is still on its first request.
-        pending = iter(range(self.plan.total))
+        # Only the owner loop mutates these queues. A slow warmup blocks its
+        # own prefix, while other lengths can immediately refill free slots.
+        ready = list(range(self.plan.warmup if self.plan.buckets else self.plan.total))
+        waiting = {}
+        if self.plan.buckets:
+            for i in range(self.plan.warmup, self.plan.total):
+                waiting.setdefault(self.plan.lengths[i], []).append(i)
+
+        async def next_index():
+            while not self.stopping():
+                if ready:
+                    return heappop(ready)
+                if not waiting:
+                    return None
+                self.changed.clear()
+                await self.changed.wait()
+            return None
+
         offsets = self.plan.arrivals_ms()
         origin = perf_counter_ns()
         active_bytes = peak_bytes = 0
@@ -120,9 +139,7 @@ class WaveScheduler:
 
         async def worker(lane):
             nonlocal active_bytes, peak_bytes, prepared_bytes, peak_prepared
-            for index in pending:
-                if self.stopping():
-                    return
+            while (index := await next_index()) is not None:
                 eligible = (
                     perf_counter_ns() if offsets is None else origin + offsets[index] * 1_000_000
                 )
@@ -151,6 +168,10 @@ class WaveScheduler:
                 finally:
                     active_bytes -= size
                     del request
+                if waiting and index < self.plan.warmup:
+                    for i in waiting.pop(self.plan.lengths[index], ()):
+                        heappush(ready, i)
+                    self.changed.set()
 
         workers = [asyncio.create_task(worker(lane)) for lane in lanes]
         try:

@@ -446,7 +446,7 @@ class MvpRunner:
                     "mode": f"threaded_{self._steady.schedule}"
                     if self._steady
                     else "open_loop_trace",
-                    **({"steady": to_primitive(self._steady)} if self._steady else {}),
+                    **({"steady": self._steady.settings()} if self._steady else {}),
                     **to_primitive(self._limits),
                     "wait_for_parent": self._wait_for_parent,
                     "capture": to_primitive(self._capture),

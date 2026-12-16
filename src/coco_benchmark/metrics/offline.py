@@ -85,9 +85,13 @@ def _attempts(lines, run_id):
 def _rebuild(path, receipt, refs, start, minimal, issues):
     records = {}
     stop = receipt["metadata"].get("early_stop")
-    if stop is not None:
-        plan = SteadyPlan(**receipt["input_contract"]["replay"]["steady"])
+    replay = receipt["input_contract"]["replay"]
+    plan = SteadyPlan(**{"schedule": "waves", **replay["steady"]}) if "steady" in replay else None
+    if plan:
         allowed = {plan.request_id(i): i for i in range(plan.total)}
+    if stop is not None:
+        if not plan:
+            raise ValueError("invalid early stop plan")
         if not isinstance(stop, dict) or type(stop["end_ns"]) is not int or stop["end_ns"] < start:
             raise ValueError("invalid early stop time")
         cancelled = 0
@@ -102,15 +106,24 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
             idx, cap = row["plan_index"], row["max_output_tokens"]
             if type(idx) is not int or type(cap) is not int or cap <= 0 or idx in caps:
                 raise ValueError(f"requests.jsonl: invalid plan index or cap for {key}")
-            if stop is not None and (
-                allowed.get(row["request_id"]) != idx or cap != plan.max_output_tokens
-            ):
-                raise ValueError("requests.jsonl: inconsistent partial plan")
+            if plan and (allowed.get(row["request_id"]) != idx or cap != plan.caps[idx]):
+                raise ValueError("requests.jsonl: inconsistent steady plan")
+            if plan and plan.buckets:
+                n = plan.lengths[idx]
+                tags = row["workload_tags"]
+                expected_tags = {
+                    "target_tokens": str(n),
+                    "prefix_group": str(n),
+                    "wave": str(plan.group(idx)),
+                    "lcp_tokens": str(plan.prefix(n)) if idx >= plan.warmup else "",
+                }
+                if any(tags.get(k) != v for k, v in expected_tags.items()):
+                    raise ValueError("requests.jsonl: inconsistent length bucket")
             caps[idx] = cap
     if budget is not None:
         if stop is not None:
             # The input contract covers every planned request, even unsent ones.
-            caps = dict.fromkeys(range(plan.total), plan.max_output_tokens)
+            caps = dict(enumerate(plan.caps))
         elif set(caps) != set(range(len(records))):
             raise ValueError("requests.jsonl: incomplete output plan")
         _compare(
@@ -260,7 +273,7 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             raise ValueError("inconsistent steady replay mode")
         if plan.force_max != replay["output_budget"]["ignore_eos"] or replay["output_budget"][
             "counts"
-        ] != {str(plan.max_output_tokens): plan.total}:
+        ] != dict(Counter(str(cap) for cap in plan.caps)):
             raise ValueError("inconsistent steady output budget")
         sla["steady"] = evaluate_waves(rows, plan, slo, partial=bool(stop))
         sla["window_checks"]["steady"] = sla["steady"]["decision"]

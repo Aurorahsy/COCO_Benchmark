@@ -22,6 +22,7 @@ from coco_benchmark.config.profiles import (
 )
 from coco_benchmark.config.steady import Experiment, prepare, presets
 from coco_benchmark.config.templates import import_yaml, save_template
+from coco_benchmark.domain.budgets import OutputPlan
 from coco_benchmark.domain.request import RequestProfile, SamplingIntent
 from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.metrics.offline import inspect_run
@@ -41,7 +42,10 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
     target = RuntimeTarget(
         exp.endpoint,
         exp.model,
-        RequestProfile(SamplingIntent(exp.plan.max_output_tokens, ignore_eos=exp.plan.force_max)),
+        RequestProfile(
+            SamplingIntent(exp.plan.max_output_tokens, ignore_eos=exp.plan.force_max),
+            output=OutputPlan(exp.plan.caps),
+        ),
     )
     async with connect() as adapter:
         runner = MvpRunner(
@@ -78,6 +82,19 @@ async def _run_progress(exp, specs, key):
         if previous is not None:
             signal.signal(signal.SIGINT, previous)
         metrics.print_progress()
+
+
+def _parse_bucket(value):
+    try:
+        length, weight, *output = value.split(":")
+        if len(output) > 1:
+            raise ValueError
+        bucket = {"input_tokens": int(length), "weight": float(weight)}
+        if output:
+            bucket["max_output_tokens"] = int(output[0])
+        return bucket
+    except ValueError:
+        raise ValueError("请按 --bucket 输入长度:占比[:输出上限] 填写，例如 512:0.7:128") from None
 
 
 def cli(args):
@@ -142,6 +159,18 @@ def cli(args):
     load = raw.setdefault("load", {})
     if not isinstance(load, dict):
         raise TypeError("load must be a mapping")
+    if args.input_tokens is not None:
+        load.pop("buckets", None)
+        load["input_tokens"] = args.input_tokens
+    if args.bucket:
+        load.pop("input_tokens", None)
+        load["buckets"] = [_parse_bucket(value) for value in args.bucket]
+        if all("max_output_tokens" in b for b in load["buckets"]):
+            load.pop("max_output_tokens", None)
+    if args.max_output_tokens is not None and load.get("buckets"):
+        for bucket in load["buckets"]:
+            if isinstance(bucket, dict):
+                bucket.pop("max_output_tokens", None)
     if args.schedule:
         load["schedule"] = args.schedule
         if args.schedule in ("continuous", "waves"):

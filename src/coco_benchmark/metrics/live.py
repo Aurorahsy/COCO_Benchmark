@@ -58,12 +58,12 @@ class LiveMetrics:
             if kind == Event.ATTEMPT_STARTED:
                 self.origin = now if self.origin is None else min(now, self.origin)
                 self.active[index] = (now, None)
-                self.wave = max(self.wave, index // self.plan.concurrency)
+                self.wave = max(self.wave, self.plan.group(index))
                 self.peak = max(self.peak, len(self.active))
             elif summary is not None:
                 self.active.pop(index, None)
                 self.done += 1
-                self.warmup_done += index < self.plan.concurrency
+                self.warmup_done += index < self.plan.warmup
                 self.end = max(self.end or 0, now)
                 if not summary.success:
                     self.failed += 1
@@ -99,6 +99,7 @@ class LiveMetrics:
                 if self.early_stop
                 else self.done + len(self.active),
                 "warmup_done": self.warmup_done,
+                "warmup": self.plan.warmup,
                 "wave": self.wave,
                 "rounds": self.plan.rounds,
                 "elapsed": elapsed,
@@ -122,7 +123,7 @@ class LiveMetrics:
             name = {"continuous": "持续并发", "steady": "等间隔", "poisson": "泊松"}[
                 self.plan.schedule
             ]
-            phase = f"{name} 已发 {s['started']} 预热完成 {s['warmup_done']}/{s['concurrency']}"
+            phase = f"{name} 已发 {s['started']} 预热完成 {s['warmup_done']}/{s['warmup']}"
             if s["started"] == s["total"] and s["active"]:
                 phase += " 排空中"
 

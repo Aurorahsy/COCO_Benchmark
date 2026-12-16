@@ -1,0 +1,15 @@
+description: 长短混合 · 开发词表 · 70% 短输入 + 30% 长输入
+endpoint: https://api.siliconflow.cn/v1
+model: deepseek-ai/DeepSeek-V4-Flash
+auth: {prompt: true}
+tokenizer: {simple: true}
+load:
+  schedule: continuous
+  concurrency: 2
+  total_requests: 102
+  ratio: 0.75
+  tolerance: 0.02
+  force_max: false
+  buckets:
+    - {input_tokens: 512, weight: 0.7, max_output_tokens: 128}
+    - {input_tokens: 2048, weight: 0.3, max_output_tokens: 32}

@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -220,7 +220,7 @@ class Experiment:
             **({"context_delta_tokens": [min(deltas), max(deltas)]} if deltas else {}),
             "endpoint": self.endpoint if self.exact else self.endpoint + "/v1/chat/completions",
             "model": self.model,
-            "plan": asdict(self.plan),
+            "plan": self.plan.settings(),
             "tokenizer": self.tokenizer.fingerprint,
             "counting_mode": getattr(
                 self.tokenizer,
@@ -231,7 +231,7 @@ class Experiment:
             "tools": len(self.context["tools"]),
             "history_calls": sum(len(m.get("tool_calls", [])) for m in self.context["history"]),
             "total": self.plan.total,
-            "output_limit": self.plan.total * self.plan.max_output_tokens,
+            **self.plan.distribution(),
         }
 
 
@@ -277,7 +277,7 @@ def prepare(raw, base=Path(".")):
             raise ValueError("expected environment variable name")
     elif next(iter(auth.values())) is not True:
         raise ValueError("prompt or disabled must be true")
-    plan = SteadyPlan(**raw.get("load", {}))
+    plan = SteadyPlan.from_load(raw.get("load", {}))
     output = _path(base, raw.get("output_dir", "results"))
     try:
         tokenizer = load_tokenizer(raw.get("tokenizer"), base)

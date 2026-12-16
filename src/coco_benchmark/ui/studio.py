@@ -25,6 +25,7 @@ from coco_benchmark.config.templates import (
     save_template,
 )
 from coco_benchmark.metrics.live import LiveMetrics
+from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.steady import build_waves, execute
 
 from .follow import FollowRun
@@ -78,6 +79,8 @@ class Studio:
                 )
 
     def post(self, route, body):
+        if route == "/distribution":
+            return SteadyPlan.from_load(body).distribution()
         if route == "/status":
             return self.status()
         if route == "/stop":
@@ -153,8 +156,11 @@ class Studio:
                 "job_id": uuid4().hex,
                 "state": "running",
                 "model": exp.model,
-                "input_tokens": exp.plan.input_tokens,
-                "max_output_tokens": exp.plan.max_output_tokens,
+                "distribution": exp.plan.distribution()["distribution"]
+                if exp.plan.buckets
+                else None,
+                "input_tokens": None if exp.plan.buckets else exp.plan.input_tokens,
+                "max_output_tokens": None if exp.plan.buckets else exp.plan.max_output_tokens,
                 "force_max": exp.plan.force_max,
             }
             try:
