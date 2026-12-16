@@ -313,7 +313,7 @@ test("compose custom texts, staged tool history, mixed lengths and timed arrival
   assert.match(get("mix").textContent,/2 条预热.*7 条测量/);
 });
 
-test("SLA, sessions, search and metrics survive edits and clear on a plain template",async()=>{
+test("SLA, sessions and search survive edits while old server settings are removed",async()=>{
   const {ctx,get}=dashboard(), options=savedOptions();
   ctx.fetch=async()=>({ok:true,json:async()=>options});
   await ctx.loadOptions(true);
@@ -329,7 +329,7 @@ test("SLA, sessions, search and metrics survive edits and clear on a plain templ
   assert.equal(saved.load.session_turns,3);
   assert.equal(saved.load.think_ms,120);
   assert.equal(saved.load.rounds,3);
-  assert.equal(saved.metrics.model,"A");
+  assert.equal(saved.metrics,undefined);
   ctx.apply(raw);
   const plain=ctx.completeConfig();
   assert.equal(plain.sla,undefined);
@@ -338,12 +338,12 @@ test("SLA, sessions, search and metrics survive edits and clear on a plain templ
   assert.equal(plain.load.session_turns,1);
 });
 
-test("queued work cancels by id and server concurrency is labelled separately",async()=>{
+test("queued work cancels by id and client SLA counts are separate",async()=>{
   const {ctx,get}=dashboard();
   const calls=[];
   ctx.fetch=async(url,req)=>{calls.push([url,JSON.parse(req.body)]);return {ok:true,json:async()=>({})}};
-  ctx.jobs({queue:[{job_id:"second",model:"A",max_requests:42}],server:{running:3,waiting:8,samples:2,peak:5,missed:1}});
-  assert.match(get("serverStatus").textContent,/运行 3 · 等待 8/);
+  ctx.jobs({queue:[{job_id:"second",model:"A",max_requests:42}],client_checks:{passed:3,failed:1,unknown:1,measured:5}});
+  assert.match(get("clientStatus").textContent,/单请求通过 3 \/ 5.*未达标 1.*未知 1/);
   assert.match(get("queueTitle").textContent,/1 \/ 8/);
   await get("queue").children[0].children[0].onclick();
   assert.deepEqual(calls,[["/cancel",{job_id:"second"}]]);
@@ -358,6 +358,10 @@ test("adaptive settings reuse starting concurrency and show the adjacent SLA bou
   const saved=JSON.parse(JSON.stringify(ctx.completeConfig()));
   assert.deepEqual(saved.search,{max_step:16,max_concurrency:64});
   assert.equal(saved.load.concurrency,16);
+  ctx.apply({...raw,load:{...raw.load,concurrency:256,total_requests:1024},search:{max_step:256,require_cache:true}});
+  const large=JSON.parse(JSON.stringify(ctx.completeConfig()));
+  assert.deepEqual(large.search,{max_step:256,require_cache:true});
+  assert.equal(large.load.concurrency,256);
   assert.equal(get("concurrencyLabel").textContent,"起始并发");
   assert.equal(get("legacySearch").hidden,true);
   assert.match(ctx.searchSummary({start:16,max_step:16,min_concurrency:1,max_concurrency:64}),/起始并发 16 · 最大步进 16/);

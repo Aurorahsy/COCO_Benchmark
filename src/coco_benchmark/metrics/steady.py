@@ -12,6 +12,9 @@ from .sla import SlaThresholds, aggregate_sla, percentile, request_decision
 from .throughput import in_flight
 from .window import Observation
 
+MAX_REQUESTS = 20_000
+MAX_INPUT_TOKENS = 16_777_216
+
 
 @dataclass(frozen=True)
 class LengthBucket:
@@ -135,15 +138,14 @@ class SteadyPlan:
         elif self.rounds is None:
             object.__setattr__(self, "rounds", 3)
         for name, limit in (
-            ("concurrency", 128),
-            ("rounds", 999),
+            ("rounds", MAX_REQUESTS if self.total_requests else 999),
             ("input_tokens", 131072),
             ("max_output_tokens", 131072),
         ):
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= limit:
                 raise ValueError(f"{name} must be an integer in [1, {limit}]")
-        if self.total > 20000:
+        if self.total > MAX_REQUESTS:
             raise ValueError("plan exceeds 16M input tokens or 20000 requests")
         for name in ("ratio", "tolerance"):
             x = getattr(self, name)
@@ -168,12 +170,24 @@ class SteadyPlan:
                 raise ValueError("各档占比之和必须等于 100%") from None
             if min(counts.values()) < len(self.steps):
                 raise ValueError("部分档位或阶段分配不到测量请求，请增加总条数或调整占比")
-        if self.session_turns > 1 and max(self.lengths) > self.session_limit:
-            raise ValueError("会话上限小于计划输入长度")
-        if self.session_turns > 1 and not self.parents:
-            raise ValueError("测量条数不足以形成多轮会话，请增加总条数")
-        if sum(self.lengths) > 16_777_216:
-            raise ValueError("plan exceeds 16M input tokens or 20000 requests")
+        if self.session_turns > 1:
+            if max(self.weights) > self.session_limit:
+                raise ValueError("会话上限小于计划输入长度")
+            longest = max(counts.values()) if self.grouped else self.total - self.warmup
+            if longest <= (self.concurrency if self.schedule == "waves" else 1):
+                raise ValueError("测量条数不足以形成多轮会话，请增加总条数")
+        # Do not build thousands of assignments for every possible concurrency.
+        if max(self.weights) * self.total > MAX_INPUT_TOKENS:
+            if not self.grouped:
+                raise ValueError("plan exceeds 16M input tokens or 20000 requests")
+            # Exact for unstaged loads, conservative for staged loads. Only
+            # generate the shuffled stages if the upper bound is inconclusive.
+            extra = quotas(self.warmup - len(self.cells), self.weights)
+            upper = sum(n * (counts[n] + extra[n] + len(self.steps)) for n in counts)
+            if upper > MAX_INPUT_TOKENS and (
+                not self.stages or sum(self.lengths) > MAX_INPUT_TOKENS
+            ):
+                raise ValueError("plan exceeds 16M input tokens or 20000 requests")
 
     def settings(self):
         """Omit inactive fixed-length defaults from previews, exports and receipts."""
@@ -377,6 +391,23 @@ def cache_decision(item, plan):
     return "pass" if plan.matches(c, n) else "fail"
 
 
+def client_decision(result):
+    """Do not promote an unhealthy load generator or incomplete evidence."""
+    if result["failed"] or result.get("session", {}).get("blocked") or result["sla"] == "fail":
+        return "fail"
+    if result.get("early_stop") or not result["healthy"] or result.get("warmup_ok") is not True:
+        return "unknown"
+    return result["sla"]
+
+
+def trial_decision(result, require_cache):
+    """Use identical acceptance criteria for replay, search and the report viewer."""
+    gates = [client_decision(result), result.get("forced_output", "pass")]
+    if require_cache:
+        gates.append(result["cache"])
+    return _all(gates)
+
+
 def _all(states):
     return "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
 
@@ -427,7 +458,7 @@ def evaluate_waves(
         SlaThresholds(**previous_sla)
         if (
             type(target) is not int
-            or not 1 <= target <= 128
+            or not 1 <= target <= plan.total
             or change["previous_concurrency"] != prior_target
         ):
             raise ValueError("invalid runtime concurrency")

@@ -27,10 +27,10 @@ from coco_benchmark.config.steady import Experiment, prepare, presets
 from coco_benchmark.config.templates import import_yaml, save_template
 from coco_benchmark.domain.budgets import OutputPlan
 from coco_benchmark.domain.request import RequestProfile, SamplingIntent
-from coco_benchmark.engines.concurrency import observe
 from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.metrics.offline import inspect_run
 from coco_benchmark.metrics.sla import SlaThresholds, request_checks
+from coco_benchmark.metrics.steady import client_decision, trial_decision
 from coco_benchmark.metrics.summary import RequestMetricSummary
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
@@ -41,7 +41,12 @@ from coco_benchmark.workload.synthetic.steady import build_waves
 async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, search_info=None):
     @asynccontextmanager
     async def connect():
-        async with httpx.AsyncClient(transport=transport, timeout=120, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=120,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
+        ) as client:
             yield OpenAIChatAdapter(client, key, exact_url=exp.exact)
 
     run_id = str(uuid4())
@@ -54,7 +59,7 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, sear
             output=OutputPlan(exp.plan.caps),
         ),
     )
-    async with connect() as adapter, observe(exp.controls, path, run_id, live, transport) as extra:
+    async with connect() as adapter:
         runner = MvpRunner(
             adapter,
             target,
@@ -66,7 +71,7 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, sear
             thresholds=exp.controls.sla,
             sessions=Sessions(exp) if exp.plan.session_turns > 1 else None,
             run_metadata={
-                **extra,
+                "sla_source": "client",
                 **({"adaptive_search": search_info} if search_info else {}),
                 "tokenizer": exp.tokenizer.fingerprint,
                 "exact_api_url": exp.exact,
@@ -79,7 +84,7 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, sear
     result = dict(run_id=run_id, **audit["report"]["sla"]["steady"])
     report = audit["report"]
     result.update(
-        **extra,
+        peak_in_flight=report["throughput"]["peak_in_flight"],
         goodput_qps=report["throughput"]["goodput_qps"],
         successful_qps=report["throughput"]["successful_qps"],
         output_tps=report["throughput"]["output_tps"],
@@ -87,12 +92,14 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, sear
         stable=report["stability"]["stable"],
         failed=report["request_counts"]["failed"],
     )
+    if "early_stop" in report:
+        result["early_stop"] = report["early_stop"]
+    result["client_sla"] = client_decision(result)
+    result["decision"] = trial_decision(result, require_cache=True)
     if live and live.changes:
         result["adjustments"] = live.changes
     if isinstance(exp.controls.search, AdaptiveSearch) and result["sla"] == "fail":
         result["violations"] = _violations(path, exp, report["sla"])
-    if "early_stop" in audit["report"]:
-        result["early_stop"] = audit["report"]["early_stop"]
     return result
 
 
@@ -189,6 +196,7 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
                 "trial": len(rows) + 1,
                 "start": adaptive.start,
                 "max_step": adaptive.max_step,
+                "require_cache": opts.require_cache,
                 "max_concurrency": adaptive.maximum,
                 "min_concurrency": adaptive.minimum,
                 "highest_pass": lower,
@@ -203,6 +211,10 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
             live=live,
             search_info=info,
         )
+        if adaptive:
+            outcome["joint_decision"] = outcome["decision"]
+            outcome["client_sla"] = client_decision(outcome)
+            outcome["decision"] = trial_decision(outcome, opts.require_cache)
         remaining -= plan.total
         changes = outcome.get("adjustments", [])
         if changes:
@@ -213,15 +225,28 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
             and not outcome["failed"]
             and not outcome.get("session", {}).get("blocked")
         )
+        # A short response can finish before the next client slot even starts.
+        # Such a trial cannot establish a sustained-concurrency boundary.
+        underfilled = bool(
+            adaptive
+            and plan.schedule == "continuous"
+            and not changes
+            and (outcome.get("peak_in_flight") or 0) < plan.concurrency
+        )
+        if underfilled:
+            valid = False
         rows.append(
             {
                 "run_id": outcome["run_id"],
+                "underfilled": underfilled,
                 "concurrency": plan.concurrency,
                 "prefix_offset": plan.prefix_offset,
                 "adjusted": bool(changes),
                 "final_concurrency": changes[-1]["concurrency"] if changes else plan.concurrency,
                 "decision": outcome["decision"],
                 "valid": valid,
+                "peak_in_flight": outcome.get("peak_in_flight"),
+                "client_sla": outcome.get("client_sla"),
                 "sla": outcome["sla"],
                 "cache": outcome["cache"],
                 "violations": outcome.get("violations", {}),
@@ -273,6 +298,7 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
                 **winner[0],
                 "confirmed_run_id": last["run_id"],
                 "confirmed_qps": last["goodput_qps"],
+                "confirmed_peak": last["peak_in_flight"],
                 "confirmed_successful_qps": last["successful_qps"],
                 "confirmed_output_tps": last["output_tps"],
                 "stable": winner[0]["stable"] and last["stable"],
@@ -307,7 +333,9 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
                 adaptive = replace(adaptive, start=rows[-1]["final_concurrency"])
                 lower = upper = winner = None
                 continue
-            if result["cache"] != "pass" or result.get("forced_output", "pass") != "pass":
+            if (opts.require_cache and result["cache"] != "pass") or result.get(
+                "forced_output", "pass"
+            ) != "pass":
                 break
             if result["decision"] == "pass":
                 lower = n
@@ -320,6 +348,8 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
             reason = "stopped"
         elif exhausted:
             reason = "budget"
+        elif rows[-1]["underfilled"]:
+            reason = "underfilled"
         capacity = {
             "status": reason,
             "highest_pass": lower,
@@ -362,6 +392,8 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
         "best": best,
         "capacity": capacity,
         "target_ratio": exp.plan.ratio,
+        "sla_source": "client",
+        "require_cache": opts.require_cache,
         "stopped": live.stopping(),
     }
     (exp.output / ("series-" + search_id + ".json")).write_text(
@@ -513,10 +545,17 @@ def cli(args):
         raw["search"] = settings
     if args.cache_retries is not None:
         raw["cache_retries"] = args.cache_retries
-    for key in ("endpoint", "interval", "model"):
-        value = getattr(args, "metrics_" + key)
-        if value is not None:
-            raw.setdefault("metrics", {})[key] = value
+    if args.require_cache is not None:
+        if not isinstance(raw.get("search"), dict):
+            raise ValueError("--require-cache 需要 --max-step 或 YAML 自适应搜索配置")
+        raw["search"]["require_cache"] = args.require_cache
+    if (
+        raw.pop("metrics", None)
+        or args.metrics_endpoint
+        or args.metrics_model
+        or args.metrics_interval is not None
+    ):
+        print("steady 只采集客户端指标，已忽略旧版 metrics 配置。", file=sys.stderr)
     if args.dataset:
         if args.texts_file:
             raise ValueError("请选择一个数据文件")
@@ -603,6 +642,11 @@ def cli(args):
     print("压测期间按 Ctrl+C 可提前终止并生成部分报告。", file=sys.stderr)
     result = asyncio.run(_run_progress(exp, specs, key, args.control_file))
     print(json.dumps(result, indent=2))
+    if client_sla := result.get("client_sla"):
+        print(
+            f"客户端 SLA {client_sla} · 实测峰值在途 {result['peak_in_flight']} · 缓存 {result['cache']}",
+            file=sys.stderr,
+        )
     if capacity := result.get("capacity"):
         if best := result["best"]:
             label = (
@@ -622,7 +666,10 @@ def cli(args):
                 file=sys.stderr,
             )
         else:
-            print(f"未确认最大达标并发 · {capacity['status']}", file=sys.stderr)
+            reason = capacity["status"]
+            if reason == "underfilled":
+                reason = "客户端在途峰值未达到目标并发"
+            print(f"未确认最大达标并发 · {reason}", file=sys.stderr)
     print(exp.output / result["run_id"])
     if result.get("capacity", {}).get("status") == "stopped" and not result.get("early_stop"):
         print("已在轮次之间终止搜索，保留已完成的报告。", file=sys.stderr)

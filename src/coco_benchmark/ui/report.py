@@ -8,6 +8,7 @@ from pathlib import Path
 
 from coco_benchmark.metrics.offline import inspect_run
 from coco_benchmark.metrics.sla import SlaThresholds, request_decision
+from coco_benchmark.metrics.steady import client_decision, trial_decision
 from coco_benchmark.metrics.summary import RequestMetricSummary
 
 ARTIFACTS = ("receipt.json", "receipt.sha256", "requests.jsonl", "events.jsonl", "run.json")
@@ -127,6 +128,7 @@ def report_data(path: Path) -> dict:
                 "highest_pass",
                 "lowest_fail",
                 "confirmation",
+                "require_cache",
             )
         }
     if server := receipt["metadata"].get("server_concurrency"):
@@ -134,6 +136,16 @@ def report_data(path: Path) -> dict:
             k: server.get(k) for k in ("running", "waiting", "peak", "samples", "missed")
         }
     if "steady" in trace["sla"]:
+        evidence = {
+            **trace["sla"]["steady"],
+            "early_stop": stop,
+            "healthy": report["client_self_check"]["healthy"],
+            "failed": trace["request_counts"]["failed"],
+        }
+        # Historical searches always required cache evidence.
+        trace["require_cache"] = (search or {}).get("require_cache", True)
+        trace["client_sla"] = client_decision(evidence)
+        trace["decision"] = trial_decision(evidence, trace["require_cache"])
         plan = receipt["input_contract"]["replay"]["steady"]
         trace["cache_target"] = {k: plan[k] for k in ("ratio", "tolerance", "concurrency")}
         trace["cache_target"]["prefix_offset"] = plan.get("prefix_offset", 0)
@@ -141,12 +153,13 @@ def report_data(path: Path) -> dict:
         trace["cache_target"]["requests_per_second"] = plan.get("requests_per_second")
     trace["duration_ms"] = report["time_window"]["duration_ms"]
     checks = trace["sla"]["window_checks"].values()
-    trace["decision"] = (
+    trace.setdefault(
+        "decision",
         "fail"
         if trace["request_counts"]["failed"] or "fail" in checks
         else "unknown"
         if "unknown" in checks or trace["sla"]["goodput_unknown"]
-        else "pass"
+        else "pass",
     )
     return {
         "id": report["run_id"],

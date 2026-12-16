@@ -1,4 +1,4 @@
-"""A thread and HTTP session per slot, with a shared queue or optional barriers."""
+"""Async request slots on a bounded set of worker loops, with optional barriers."""
 
 import asyncio
 from contextlib import ExitStack
@@ -9,11 +9,14 @@ from time import perf_counter_ns
 
 from .scheduler import Dispatch
 
+# Bound worker overhead, not the number of simultaneous HTTP requests.
+WORKER_THREADS = 32
+
 
 class Lane:
     def __init__(self, factory):
         self.factory = factory
-        self.current = None
+        self.current = set()
         self.loop = asyncio.new_event_loop()
         self.thread = Thread(target=self.loop.run_forever, daemon=True)
 
@@ -27,15 +30,16 @@ class Lane:
     async def dispatch(self, send, index, request, dispatch, stopping):
         if stopping():
             return
-        self.current = asyncio.current_task()
+        task = asyncio.current_task()
+        self.current.add(task)
         try:
             await send(index, request, dispatch, self.adapter)
         finally:
-            self.current = None
+            self.current.discard(task)
 
     def interrupt(self):
-        if self.current:
-            self.current.cancel()
+        for task in self.current:
+            task.cancel()
 
     async def connect(self):
         self.context = self.factory()
@@ -85,7 +89,7 @@ class WaveScheduler:
             if index < self.plan.concurrency and self.plan.schedule != "waves":
                 self.prepared += self.sizes[index]
                 self.initial[index] = request
-        sizes = sorted(self.sizes, reverse=True)[:128]
+        sizes = sorted(self.sizes, reverse=True)
         self.ceiling = sum(total <= limit for total in accumulate(sizes))
         if self.ceiling < self.plan.concurrency:
             if self.plan.schedule != "waves":
@@ -102,10 +106,14 @@ class WaveScheduler:
         if target <= len(self.lanes):
             return
         new = [
-            self.stack.enter_context(Lane(self.factory)) for _ in range(target - len(self.lanes))
+            self.stack.enter_context(Lane(self.factory))
+            for _ in range(len(self.workers), min(target, WORKER_THREADS))
         ]
-        self.lanes.extend(new)
+        self.workers.extend(new)
         await asyncio.gather(*(lane.submit(lane.connect()) for lane in new))
+        self.lanes.extend(
+            self.workers[i % len(self.workers)] for i in range(len(self.lanes), target)
+        )
 
     async def _watch(self, lanes):
         while not self.stopping():
@@ -220,7 +228,8 @@ class WaveScheduler:
             for future in pending:
                 future.cancel()
         return {
-            "threads": len(lanes),
+            "threads": len(self.workers),
+            "slots": len(lanes),
             "schedule": self.plan.schedule,
             "peak_in_flight_bytes": peak_bytes,
             "peak_prepared_bytes": peak_prepared,
@@ -236,9 +245,10 @@ class WaveScheduler:
             }
         with ExitStack() as stack:
             self.stack = stack
+            self.workers = []
             self.lanes = lanes = []
             await self.grow(self.plan.concurrency)
-            watcher = asyncio.create_task(self._watch(lanes))
+            watcher = asyncio.create_task(self._watch(self.workers))
             try:
                 if self.plan.schedule != "waves":
                     return await self._refill(lanes, send)
@@ -275,7 +285,8 @@ class WaveScheduler:
             batches.append(end)
             start = end
         return {
-            "threads": len(lanes),
+            "threads": len(self.workers),
+            "slots": len(lanes),
             "waves": len(batches),
             "batch_ends": batches,
             "peak_in_flight_bytes": peak,

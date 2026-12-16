@@ -9,8 +9,7 @@ from pathlib import Path
 import yaml
 
 from coco_benchmark.metrics.sla import SlaThresholds
-
-from .connection import normalize_endpoint
+from coco_benchmark.metrics.steady import MAX_INPUT_TOKENS, MAX_REQUESTS
 
 
 def read_dataset(text, fmt, columns):
@@ -111,19 +110,18 @@ class AdaptiveSearch:
         return failed - (failed - passed) // 2
 
     def bounds(self, plan, retries):
-        # Every possible sequence of decisions narrows to a distinct cut between
-        # integer concurrencies. Include the all-fail and all-pass paths.
+        # Visit each decision-tree node once, even for unit steps on a large plan.
         max_runs = max_requests = 0
-        for cut in range(self.minimum - 1, self.maximum + 1):
-            passed = failed = None
-            runs = requests = 0
-            while (n := self.probe(passed, failed)) is not None:
+        stack = [(None, None, 0, 0)]
+        while stack:
+            passed, failed, runs, requests = stack.pop()
+            n = self.probe(passed, failed)
+            if n is not None:
                 runs += retries + 1
                 requests += self.total(plan, n) * (retries + 1)
-                if n <= cut:
-                    passed = n
-                else:
-                    failed = n
+                stack.append((passed, n, runs, requests))
+                stack.append((n, failed, runs, requests))
+                continue
             if passed is not None:
                 runs += 1
                 requests += self.total(plan, passed)
@@ -145,15 +143,42 @@ class AdaptiveSearch:
 
 def adaptive_search(value, plan, text_count):
     step = value.get("max_step")
-    ceiling = value.get("max_concurrency", 128)
+    explicit = value.get("max_concurrency")
     if (
-        set(value) - {"max_step", "max_concurrency"}
+        set(value) - {"max_step", "max_concurrency", "require_cache"}
         or type(step) is not int
-        or not 1 <= step <= 128
+        or step < 1
+        or type(value.get("require_cache", False)) is not bool
     ):
-        raise ValueError("search.max_step 必须是 1–128 的整数，可另设 max_concurrency")
-    if type(ceiling) is not int or not plan.concurrency <= ceiling <= 128:
-        raise ValueError("搜索上限须为不低于起始并发且不超过 128 的整数")
+        raise ValueError("search 需要正整数 max_step，可选 max_concurrency 和布尔值 require_cache")
+    if explicit is not None and (type(explicit) is not int or explicit < plan.concurrency):
+        raise ValueError("搜索上限须为不低于起始并发的整数或留空")
+    ceiling = min(MAX_REQUESTS, explicit if explicit is not None else MAX_REQUESTS)
+    if plan.total_requests:
+        ceiling = min(ceiling, plan.total_requests - max(text_count, 1))
+    else:
+        ceiling = min(ceiling, MAX_REQUESTS // (plan.rounds + 1))
+    if not plan.grouped and not plan.total_requests:
+        ceiling = min(ceiling, MAX_INPUT_TOKENS // (plan.input_tokens * (plan.rounds + 1)))
+    if ceiling < plan.concurrency:
+        raise ValueError("当前总条数不足以覆盖预热和测量文本，请增加总条数")
+    if not plan.grouped:
+        minimum = (
+            1 if plan.total_requests else max(1, (text_count + plan.rounds - 1) // plan.rounds)
+        )
+        if plan.session_turns > 1:
+            if plan.total_requests:
+                session_max = (
+                    (plan.total_requests - 1) // 2
+                    if plan.schedule == "waves"
+                    else plan.total_requests - 2
+                )
+                ceiling = min(ceiling, session_max)
+            elif not plan.total_requests and plan.rounds == 1:
+                minimum = max(minimum, 2)
+        if explicit is not None and explicit > ceiling:
+            raise ValueError(f"当前负载最多支持并发 {ceiling}，请增加请求量或降低上限")
+        return AdaptiveSearch(plan.concurrency, step, minimum, ceiling)
 
     def boundary(direction, end):
         # Do not skip an infeasible point and mistake it for an SLA violation.
@@ -170,7 +195,7 @@ def adaptive_search(value, plan, text_count):
 
     minimum = boundary(-1, 1)
     maximum = boundary(1, ceiling)
-    if "max_concurrency" in value and maximum < ceiling:
+    if explicit is not None and maximum < explicit:
         raise ValueError(f"当前负载只能连续搜索至并发 {maximum}，请调整总条数、数据量或上限")
     return AdaptiveSearch(plan.concurrency, step, minimum, maximum)
 
@@ -180,9 +205,7 @@ class Controls:
     sla: SlaThresholds
     search: tuple | AdaptiveSearch
     retries: int
-    endpoint: str | None
-    interval: float
-    metric_model: str | None
+    require_cache: bool
 
     def plans(self, plan):
         if not self.search or isinstance(self.search, AdaptiveSearch):
@@ -208,35 +231,20 @@ def controls(raw, plan):
         search = adaptive_search(search, plan, len(raw.get("texts") or []))
     elif (
         not isinstance(search, list)
-        or any(type(n) is not int or not 1 <= n <= 128 for n in search)
+        or any(type(n) is not int or n < 1 for n in search)
         or sorted(set(search)) != search
         or len(search) > 16
     ):
-        raise ValueError("search 须为递增并发列表，最多 16 档，范围 1–128")
+        raise ValueError("search 须为正整数递增并发列表，最多 16 档")
     else:
         search = tuple(search)
     retries = raw.get("cache_retries", 0)
     if type(retries) is not int or not 0 <= retries <= 5:
         raise ValueError("cache_retries 需为 0–5 的整数")
-    metrics = raw.get("metrics")
-    if metrics is None:
-        metrics = {}
-    if not isinstance(metrics, dict) or set(metrics) - {"endpoint", "interval", "model"}:
-        raise ValueError("metrics 仅接受 endpoint、interval、model")
-    endpoint = None
-    if metrics:
-        if not isinstance(metrics.get("endpoint"), str):
-            raise ValueError("需要 Prometheus 指标地址")
-        endpoint = normalize_endpoint(metrics["endpoint"], exact=True)
-    interval = metrics.get("interval", 1)
-    model = metrics.get("model")
-    if (
-        type(interval) not in (int, float)
-        or not 0.2 <= interval <= 60
-        or (model is not None and not isinstance(model, str))
-    ):
-        raise ValueError("指标采样间隔需在 0.2–60 秒内，model 为文本")
-    cfg = Controls(thresholds(raw.get("sla")), search, retries, endpoint, interval, model)
+    require_cache = (
+        raw["search"].get("require_cache", False) if isinstance(search, AdaptiveSearch) else True
+    )
+    cfg = Controls(thresholds(raw.get("sla")), search, retries, require_cache)
     for p in cfg.plans(plan):
         if len(raw.get("texts") or []) > p.total - p.warmup:
             raise ValueError(f"并发 {p.concurrency} 档测量条数不足以覆盖文本")

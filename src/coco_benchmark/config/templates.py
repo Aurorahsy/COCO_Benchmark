@@ -30,6 +30,7 @@ def portable(raw):
     }:
         raise ValueError("仅支持工作台 YAML。请移除明文密钥、输出目录和其他非模板字段。")
     cfg = dict(raw)
+    cfg.pop("metrics", None)  # Retired server sampling is never carried into a new job.
     if "description" in cfg and not isinstance(cfg["description"], str):
         raise ValueError("模板说明须为文本")
     if "api_url" not in cfg:

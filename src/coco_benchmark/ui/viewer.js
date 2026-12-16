@@ -72,7 +72,7 @@ function switchScope(useWindow){
   const start=measured?w.start:0, end=measured?w.end:view.duration_ms;
   domain=Math.max(data.trace.duration_ms,w?.end||0,0.001);
   $("scope").textContent=fmt(start/1000,3)+" – "+fmt(end/1000,3)+" s　·　计划 "+count+" 条　·　成功 "+success+" 条";
-  $("badges").replaceChildren(badge(data.status),badge(view.decision,(s.steady?"综合判定 ":"SLA ")+statusText[view.decision]),
+  $("badges").replaceChildren(badge(data.status),badge(view.decision,(s.steady?(view.require_cache?"综合判定（含缓存） ":"本轮判定（不含缓存） "):"SLA ")+statusText[view.decision]),
     badge(data.client.healthy?"pass":"fail",data.client.healthy?"客户端正常":"调度迟到"));
   const stop=view.early_stop;
   $("trace").textContent=stop?"已完成部分":"整轮";
@@ -85,7 +85,7 @@ function switchScope(useWindow){
   box.hidden=!steady;
   if(steady){
     const t=view.cache_target, line=el("div",null,"tools");
-    line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,(steady.aggregate_checks?"综合 SLA ":"单请求 SLA ")+statusText[steady.sla]));
+    line.append(el("h2","并发稳态"),badge(view.client_sla||steady.sla,"客户端 SLA "+statusText[view.client_sla||steady.sla]),badge(steady.cache,"缓存 "+statusText[steady.cache]));
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     if(stop)box.append(el("p",count?"下方指标与图表只统计已完成的请求（含预热），吞吐按开始至终止的时长计算。取消不计为失败，部分结果不能证明整轮达标。":"没有已完成的请求，无法判定性能。"));
@@ -99,7 +99,7 @@ function switchScope(useWindow){
     if(view.adaptive_search){
       const a=view.adaptive_search;
       const stage=a.confirmation?(a.lowest_fail!=null?"边界复测 · "+a.lowest_fail+" 并发超限":"搜索上限复测"):"搜索第 "+a.trial+" 轮";
-      box.append(el("p",stage+" · 本轮并发 "+t.concurrency+" · 起始 "+a.start+" · 最大步进 "+a.max_step+" · 搜索上限 "+a.max_concurrency+" · 成功 QPS "+fmt(view.throughput.successful_qps)+" · 输出 TPS "+fmt(view.throughput.output_tps)));
+      box.append(el("p",stage+" · 本轮目标并发 "+t.concurrency+" · 客户端峰值在途 "+fmt(rates.peak_in_flight,0)+" · 起始 "+a.start+" · 最大步进 "+a.max_step+" · 搜索上限 "+a.max_concurrency+" · 成功 QPS "+fmt(view.throughput.successful_qps)+" · 输出 TPS "+fmt(view.throughput.output_tps)));
     }
     if(steady.session)box.append(el("p","多轮会话 · 每链最多 "+steady.session.turns+" 轮 · 轮间等待 "+steady.session.think_ms+" ms · 实际续接 "+steady.session.continued+" · 阻断未发送 "+steady.session.blocked));
     if(view.server)box.append(el("p","服务端运行峰值 "+fmt(view.server.peak,0)+" · 有效采样 "+view.server.samples+" · 缺失 "+view.server.missed+" · 指标端点范围内的运行数，可能包含其他流量"));

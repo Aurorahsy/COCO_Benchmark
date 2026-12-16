@@ -31,6 +31,11 @@ def reply(text="actual response", cached=384):
     )
 
 
+async def overlapping_reply(req, cached=384):
+    await asyncio.sleep(0.02)
+    return reply(cached=cached)
+
+
 def local(path, raw, respond):
     exp = prepare(raw, path)
     specs = build_waves(exp.plan, exp.tokenizer, exp.context)
@@ -155,22 +160,77 @@ def test_search_and_feedback(tmp_path):
     assert list((tmp_path / "results").glob("series-*.json"))
 
 
-def test_server_sample(tmp_path):
+def test_client_only_ignores_legacy_metrics(tmp_path):
     raw = presets()["smoke"]
     raw["metrics"] = {"endpoint": "http://observed.invalid/metrics", "model": "A"}
+    assert "metrics" not in portable(raw)
+    calls = []
 
     def respond(req):
-        if req.method == "GET":
-            assert "authorization" not in req.headers
-            return httpx.Response(
-                200,
-                text='vllm:num_requests_running{model_name="A"} 4\nvllm:num_requests_running{model_name="B"} 9\nvllm:num_requests_waiting{model_name="A"} 2\n',
-            )
+        calls.append((req.method, req.url.host))
         return reply()
 
     result, view = local(tmp_path, raw, respond)
-    assert result["server_concurrency"]["peak"] == 4
-    assert view["trace"]["server"]["waiting"] == 2
+    assert calls == [("POST", "api.siliconflow.cn")] * 8
+    assert "server_concurrency" not in result and "server" not in view["trace"]
+    assert result["client_sla"] == view["trace"]["client_sla"] == "pass"
+
+
+def test_client_sla_and_optional_cache_gate(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search={"max_step": 2, "max_concurrency": 4})
+    result, view = local(tmp_path, raw, lambda req: overlapping_reply(req, cached=None))
+    assert result["best"]["concurrency"] == 4
+    assert result["cache"] == result["joint_decision"] == "unknown"
+    assert result["decision"] == view["trace"]["client_sla"] == view["trace"]["decision"] == "pass"
+    raw["search"]["require_cache"] = True
+    strict, _ = local(tmp_path, raw, lambda req: overlapping_reply(req, cached=None))
+    assert strict["best"] is None and strict["capacity"]["status"] == "inconclusive"
+    raw["search"]["require_cache"] = False
+    raw["sla"] = {"ttft_ms": 1e-7}
+    failed, view = local(tmp_path, raw, lambda req: overlapping_reply(req, cached=None))
+    assert failed["best"] is None and failed["capacity"]["status"] == "no_pass"
+    assert (
+        failed["client_sla"] == view["trace"]["client_sla"] == view["trace"]["decision"] == "fail"
+    )
+
+
+def test_more_than_128_requests_in_flight(tmp_path):
+    from threading import Event, Lock, get_ident
+
+    raw = presets()["smoke"]
+    raw["load"].update(concurrency=160, rounds=1, input_tokens=128)
+    lock, release = Lock(), Event()
+    threads = []
+
+    async def send(req):
+        with lock:
+            threads.append(get_ident())
+            if len(threads) == 160:
+                release.set()
+        async with asyncio.timeout(6):
+            while not release.is_set():
+                await asyncio.sleep(0.005)
+        return reply()
+
+    result, view = local(tmp_path, raw, send)
+    assert len(threads) == 320 and len(set(threads)) < 160
+    assert result["peak_in_flight"] == view["trace"]["throughput"]["peak_in_flight"] == 160
+    assert result["failed"] == 0
+
+
+def test_large_search_and_four_digit_request_ids():
+    raw = presets()["smoke"]
+    raw["load"] = {"concurrency": 256, "total_requests": 1026, "input_tokens": 128}
+    raw["search"] = {"max_step": 256, "max_concurrency": None}
+    assert prepare(portable(raw)).preview()["budget"]["max_concurrency"] == 1025
+    raw["search"]["max_concurrency"] = 512
+    assert prepare(portable(raw)).preview()["budget"]["max_concurrency"] == 512
+    raw["load"]["concurrency"] = 1024
+    raw.pop("search")
+    exp = prepare(raw)
+    specs = build_waves(exp.plan, exp.tokenizer, exp.context)
+    assert [r.request_id for r in specs] == [exp.plan.request_id(i) for i in range(1026)]
 
 
 def test_spawn_queue_cancel_and_finish(tmp_path):
@@ -359,14 +419,14 @@ def test_live_session_does_not_run_model_tools(tmp_path):
 def test_adaptive_verified_trials_and_report(tmp_path):
     raw = presets()["smoke"]
     raw.update(search={"max_step": 2, "max_concurrency": 4})
-    result, view = local(tmp_path, raw, lambda _: reply())
+    result, view = local(tmp_path, raw, overlapping_reply)
     assert result["capacity"]["status"] == "ceiling"
     assert [r["concurrency"] for r in result["trials"]] == [2, 4, 4]
     assert result["best"]["confirmed_output_tps"] == view["trace"]["throughput"]["output_tps"]
     assert view["trace"]["adaptive_search"]["confirmation"]
     assert view["trace"]["adaptive_search"]["highest_pass"] == 4
     raw["sla"] = {"ttft_ms": 1e-7, "ttft_p90_ms": 1e-7}
-    failed, _ = local(tmp_path, raw, lambda _: reply())
+    failed, _ = local(tmp_path, raw, overlapping_reply)
     assert failed["capacity"]["status"] == "no_pass"
     assert failed["trials"][-1]["concurrency"] == 1
     assert failed["trials"][-1]["violations"].keys() == {"ttft_ms", "ttft_p90_ms"}
@@ -416,7 +476,7 @@ def test_adjust_active_slots_and_recheck_final_sla(tmp_path, schedule):
             await wait_for(4)
             update = {"trial": 1, "revision": 0, "concurrency": 4}
             with pytest.raises(ValueError):
-                live.adjust({**update, "concurrency": 129})
+                live.adjust({**update, "concurrency": exp.plan.total + 1})
             live.adjust(update)
             if schedule == "waves":
                 held.set()
@@ -436,6 +496,12 @@ def test_adjust_active_slots_and_recheck_final_sla(tmp_path, schedule):
     assert len(targets) == exp.plan.total
     assert max(targets[6:]) == 1
     assert result["sla"] == "fail"
+    assert live.snapshot()["client_checks"] == {
+        "passed": 0,
+        "failed": 12,
+        "unknown": 0,
+        "measured": 12,
+    }
     trace = report_data(exp.output / result["run_id"])["trace"]
     assert len(trace["adjustments"]) == 2
     assert trace["adjustments"][1]["sla_changes"]["ttft_ms"] == [2000, 0.0000001]
@@ -455,12 +521,12 @@ def test_adaptive_restarts_after_manual_edit(tmp_path):
     calls = []
     lock = threading.Lock()
 
-    def send(req):
+    async def send(req):
         with lock:
             calls.append(1)
             if len(calls) == 1:
                 live.adjust({"trial": 1, "revision": 0, "concurrency": 3, "sla": {"ttft_ms": 3000}})
-        return reply()
+        return await overlapping_reply(req)
 
     result = asyncio.run(execute(exp, specs, None, transport=httpx.MockTransport(send), live=live))
     assert [t["concurrency"] for t in result["trials"]][:2] == [2, 3]

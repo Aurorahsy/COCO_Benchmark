@@ -55,7 +55,7 @@ class FollowRun:
             return f.tell() >= stop
 
     def _event(self, row):
-        match = re.fullmatch(r"w(\d{3})-lane\d{3}", row["request_id"])
+        match = re.fullmatch(r"w(\d{3,})-lane\d{3,}", row["request_id"])
         if not match or row["run_id"] != self.path.name:
             raise ValueError("expected local steady run")
         if row["event_type"] == "attempt_started":

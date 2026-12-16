@@ -226,6 +226,8 @@ class Experiment:
                 row["history_calls"] = by_stage[row["maximum"], row["stage"]]
         return {
             "sla": asdict(self.controls.sla),
+            "sla_source": "client",
+            "require_cache": self.controls.require_cache,
             "budget": self.controls.bounds(self.plan),
             "text_rows": len(self.context.get("texts", [])),
             "grow_tools": self.context.get("grow", False),

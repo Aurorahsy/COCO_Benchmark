@@ -206,9 +206,7 @@ function apply(raw){
   $("searchLimit").value=raw.search?.max_concurrency??"";
   if(legacyLevels.length||raw.search?.max_step)$("searchPanel").open=true;
   $("cache_retries").value=raw.cache_retries??0;
-  $("metricsEndpoint").value=raw.metrics?.endpoint||"";
-  $("metricsModel").value=raw.metrics?.model||"";
-  $("metricsInterval").value=raw.metrics?.interval??1;
+  $("requireCache").value=raw.search?.require_cache?"on":"off";
   $("session_turns").value=v.session_turns??1;
   $("think_ms").value=v.think_ms??0;
   $("session_limit").value=v.session_limit??131072;
@@ -283,15 +281,12 @@ function completeConfig(){
   for(const k of ["session_turns","think_ms","session_limit"])cfg.load[k]=$(k).valueAsNumber;
   if($("maxStep").value!==""){
     cfg.search={max_step:$("maxStep").valueAsNumber};
+    if($("requireCache").value==="on")cfg.search.require_cache=true;
     if($("searchLimit").value!=="")cfg.search.max_concurrency=$("searchLimit").valueAsNumber;
   }else if($("searchLimit").value!==""){
     throw Error("请填写最大步进并发，或清空搜索并发上限");
   }else if(legacyLevels.length)cfg.search=legacyLevels;
   if($("cache_retries").valueAsNumber)cfg.cache_retries=$("cache_retries").valueAsNumber;
-  if($("metricsEndpoint").value.trim()){
-    cfg.metrics={endpoint:$("metricsEndpoint").value.trim(),interval:$("metricsInterval").valueAsNumber};
-    if($("metricsModel").value.trim())cfg.metrics.model=$("metricsModel").value.trim();
-  }
   if($("textMode").value==="custom")cfg.texts=textRows();
   const mode=$("toolMode").value;
   if(mode==="auto")cfg.context={auto:true};
@@ -327,6 +322,7 @@ function update(e){
   updateBuckets();
   const v=config().load;
   const adaptive=$("maxStep").value!=="";
+  $("cacheGate").hidden=!adaptive;
   const first=!adaptive&&legacyLevels[0];
   $("legacySearch").hidden=!first;
   $("legacyLevels").textContent="沿用旧版并发列表 "+legacyLevels.join(" → ")+"。填写最大步进后改用自动搜索。";
@@ -447,11 +443,11 @@ $("preview").onclick=()=>busy(async()=>{
   if(preview.plan.buckets||preview.plan.stages)renderDistribution(preview);
   else $("shared").textContent=preview.shared+" tokens";
   const limits=preview.sla;
-  const slaInfo="SLA · TTFT "+limits.ttft_ms+" / TPOT "+limits.tpot_ms+" / E2E "+limits.e2e_ms+" / 间隔 P99 "+limits.inter_output_p99_ms+" ms"+
+  const slaInfo="客户端 SLA · TTFT "+limits.ttft_ms+" / TPOT "+limits.tpot_ms+" / E2E "+limits.e2e_ms+" / 间隔 P99 "+limits.inter_output_p99_ms+" ms"+
     (limits.min_decode_tps!=null?" · 解码 ≥ "+limits.min_decode_tps+" TPS":"")+
     (limits.ttft_p90_ms!=null?" · TTFT P90 ≤ "+limits.ttft_p90_ms+" ms":"")+
     (limits.min_goodput_ratio!=null?" · 达标率 ≥ "+fmt(limits.min_goodput_ratio*100)+"%":"");
-  note("校验通过 · 最多 "+preview.budget.max_runs+" 轮 / "+preview.budget.max_requests+" 条 · "+searchSummary(preview.budget)+"\n"+slaInfo+"\n首档基线 "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
+  note("校验通过 · 最多 "+preview.budget.max_runs+" 轮 / "+preview.budget.max_requests+" 条 · "+searchSummary(preview.budget)+(preview.budget.max_step?(preview.require_cache?" · 同时要求缓存达标":" · 缓存单列"):"")+"\n"+slaInfo+"\n首档基线 "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
 });
 $("export").onclick=()=>{
   const url=URL.createObjectURL(new Blob([preview.yaml],{type:"text/yaml"}));
@@ -650,21 +646,25 @@ function jobs(s){
     if(j.index!=null)item.href="/#"+j.index;
     return item;
   }));
-  const m=s.server;
-  $("serverStatus").textContent=m?"服务端运行 "+fmt(m.running)+" · 等待 "+fmt(m.waiting)+" · 峰值 "+fmt(m.peak)+" · 采样 "+m.samples+" · 缺失 "+m.missed:"";
+  const checks=s.client_checks;
+  const outcome={pass:"达标",fail:"未达标",unknown:"证据不足"};
+  $("clientStatus").textContent=checks?
+    "客户端 SLA"+(s.client_sla?" · "+outcome[s.client_sla]:" · 测量中")+
+    "　单请求通过 "+checks.passed+" / "+checks.measured+"　未达标 "+checks.failed+
+    "　未知 "+checks.unknown+"　（不含预热）"+(s.cache?"　缓存 "+outcome[s.cache]:""):"";
   const labels={ttft_ms:"TTFT",tpot_ms:"TPOT",e2e_ms:"E2E",inter_output_p99_ms:"输出间隔 P99",ttft_p90_ms:"TTFT P90",min_decode_tps:"解码 TPS",min_goodput_ratio:"联合达标率"};
   const info=(s.trials||[]).map(t=>{
     const breaches=Object.entries(t.violations||{}).map(([k,v])=>labels[k]+" "+(k==="min_goodput_ratio"?fmt(v*100)+"%":fmt(v)+(k.endsWith("_ms")?" ms":"")));
-    const state=!t.valid?"无效":t.cache==="fail"?"缓存未达标":breaches.length?"SLA 超限 · "+breaches.join("、"):({pass:"达标",fail:"失败",unknown:"未知"}[t.decision]);
-    return (t.adjusted?"手动调整":t.confirmation?"复测":"测试")+" · "+t.concurrency+(t.adjusted&&t.final_concurrency!==t.concurrency?" → "+t.final_concurrency:"")+" 并发 · "+state+" · 有效 QPS "+fmt(t.goodput_qps)+" · 输出 TPS "+fmt(t.output_tps)+(t.prefix_offset?" · 前缀调整 "+fmt(t.prefix_offset*100)+" pp":"");
+    const state=t.underfilled?"客户端峰值仅 "+fmt(t.peak_in_flight)+"，未达到目标并发":!t.valid?"无效":breaches.length?"SLA 超限 · "+breaches.join("、"):"客户端 SLA "+outcome[t.client_sla||t.decision];
+    return (t.adjusted?"手动调整":t.confirmation?"复测":"测试")+" · "+t.concurrency+(t.adjusted&&t.final_concurrency!==t.concurrency?" → "+t.final_concurrency:"")+" 并发 · "+state+(t.cache?" · 缓存 "+outcome[t.cache]:"")+" · 有效 QPS "+fmt(t.goodput_qps)+" · 输出 TPS "+fmt(t.output_tps)+(t.prefix_offset?" · 前缀调整 "+fmt(t.prefix_offset*100)+" pp":"");
   });
   const c=s.capacity,b=s.best;
-  const messages={budget:"已到本次请求预算上限，尚未确认最大并发",inconclusive:"证据不足，未确认最大并发",unconfirmed:"复测未通过，未确认最大并发",stopped:"搜索已终止",no_pass:"搜索范围内没有达标并发"};
+  const messages={underfilled:"客户端在途峰值未达到目标并发，无法确认最大并发",budget:"已到本次请求预算上限，尚未确认最大并发",inconclusive:"证据不足，未确认最大并发",unconfirmed:"复测未通过，未确认最大并发",stopped:"搜索已终止",no_pass:"搜索范围内没有达标并发"};
   let summary=messages[c?.status]||"";
   if(b){
     const title=c?.status==="boundary"?"最大达标并发":c?.status==="ceiling"?"已到搜索上限 · 最高已验证并发":"复测通过 · 并发";
     summary=title+" "+b.concurrency+(c?.lowest_fail?"（"+c.lowest_fail+" 并发超限）":"")+
-      " · 复测成功 QPS "+fmt(b.confirmed_successful_qps)+" · 输出 TPS "+fmt(b.confirmed_output_tps)+" · 有效 QPS "+fmt(b.confirmed_qps)+(b.stable?"":" · 稳定性证据不足");
+      (b.confirmed_peak!=null?" · 客户端峰值在途 "+fmt(b.confirmed_peak):"")+" · 复测成功 QPS "+fmt(b.confirmed_successful_qps)+" · 输出 TPS "+fmt(b.confirmed_output_tps)+" · 有效 QPS "+fmt(b.confirmed_qps)+(b.stable?"":" · 稳定性证据不足");
   }else if(s.state==="running"&&s.budget?.max_step)summary=searchSummary(s.budget);
   $("capacity").textContent=summary;
   if(s.blocked)info.push("会话阻断 "+s.blocked+" 条，未发出");
@@ -730,8 +730,7 @@ async function monitor(){
 $("run").onclick=()=>busy(async()=>{
   if($("auth").value==="prompt"&&!$("key").value.trim())throw Error("请填写 API Key 或选择认证方式");
   const queued=running;
-  const observation=$("metricsEndpoint").value.trim();
-  if(!confirm(scheduleText(preview.plan)+" · "+searchSummary(preview.budget)+" · 向 "+preview.endpoint+" 最多发送 "+preview.budget.max_requests+" 条 "+preview.model+" 请求，可能产生费用。"+(observation?"同时访问指标地址 "+observation+"。":"")+(queued?"确认排队并自动执行？":"确认启动？")))return;
+  if(!confirm(scheduleText(preview.plan)+" · "+searchSummary(preview.budget)+" · 向 "+preview.endpoint+" 最多发送 "+preview.budget.max_requests+" 条 "+preview.model+" 请求，可能产生费用。"+(queued?"确认排队并自动执行？":"确认启动？")))return;
   const payload={ticket:preview.ticket,key:$("key").value.trim(),queue:queued};
   preview=null;$("key").value="";
   try{await post("execute",payload)}

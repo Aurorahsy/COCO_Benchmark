@@ -111,7 +111,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search.add_argument("--search", metavar="1,2,4", help="legacy fixed concurrency levels")
     steady.add_argument(
-        "--max-concurrency", type=int, help="optional adaptive search ceiling (up to 128)"
+        "--max-concurrency",
+        type=int,
+        help="optional adaptive search ceiling (defaults to workload budget)",
     )
     steady.add_argument(
         "--control-file",
@@ -119,9 +121,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="watch a local YAML file for live concurrency and SLA updates",
     )
     steady.add_argument("--cache-retries", type=int)
-    steady.add_argument("--metrics-endpoint")
-    steady.add_argument("--metrics-interval", type=float)
-    steady.add_argument("--metrics-model")
+    steady.add_argument(
+        "--require-cache",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="also require per-request cache hits during adaptive SLA search",
+    )
+    # Accept retired flags so existing scripts run without issuing monitoring requests.
+    steady.add_argument("--metrics-endpoint", help=argparse.SUPPRESS)
+    steady.add_argument("--metrics-interval", type=float, help=argparse.SUPPRESS)
+    steady.add_argument("--metrics-model", help=argparse.SUPPRESS)
     steady.add_argument("--dataset", type=Path)
     steady.add_argument("--fields", help="comma-separated text columns or dotted paths")
     for field in ("session-turns", "think-ms", "session-limit"):

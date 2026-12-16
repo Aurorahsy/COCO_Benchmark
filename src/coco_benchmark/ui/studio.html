@@ -68,8 +68,8 @@ dialog .tools{justify-content:flex-end;margin-top:16px}
 #liveHint{margin-top:14px;display:block}
 #jobs .line{padding:9px 0;border-top:1px solid var(--border);margin-top:8px}
 #capacity:not(:empty){background:#eef2ff;border-radius:9px;margin:12px 0;padding:14px 16px;font-weight:600;color:#233e92;line-height:1.75}
-#trials,#serverStatus{white-space:pre-line;max-height:180px;overflow:auto;line-height:1.9}
-#serverStatus{color:var(--aqua);font-weight:600}
+#clientStatus:not(:empty){background:#f3f6fc;border-radius:10px;padding:10px 14px;margin-top:12px;color:var(--ink);font-weight:550}
+#trials,#clientStatus{white-space:pre-line;max-height:180px;overflow:auto;line-height:1.9}
 #jobs button{color:var(--blue)}
 #advanced summary{cursor:pointer;color:var(--blue);font-weight:600}
 #advanced details{border-top:1px solid var(--border);padding:12px 0}
@@ -107,7 +107,7 @@ main{padding-bottom:36px}
 </div>
 <small>悬停或轻触曲线查看采样详情，使用左右方向键逐点查看。</small>
 <small id="liveHint"></small><small id="adjustStatus" role="status"></small>
-<div id="serverStatus"></div><div id="capacity" role="status"></div><div id="trials"></div>
+<div id="clientStatus"></div><div id="capacity" role="status"></div><div id="trials"></div>
 <div id="jobs"><div class="line"><strong id="queueTitle">任务队列</strong><button type="button" id="prepareNext">＋ 配置下一项</button></div>
 <div id="queue"></div><div id="recent"></div></div>
 </section>
@@ -162,7 +162,7 @@ main{padding-bottom:36px}
 <option value="poisson">泊松到达</option>
 <option value="waves">同步轮次 · 整轮等待</option>
 </select></label>
-<label><span id="concurrencyLabel">目标并发</span><input type="number" id="concurrency" min="1" max="128"></label>
+<label><span id="concurrencyLabel">目标并发</span><input type="number" id="concurrency" min="1"></label>
 <label id="rateField" hidden>目标速率（请求/秒）<input type="number" id="rps" step="any" min="0.000001"></label>
 <label id="seedField" hidden>泊松随机种子<input type="number" id="seed" min="0" max="4294967295"></label>
 <small class="full" id="scheduleHint"></small>
@@ -182,17 +182,17 @@ main{padding-bottom:36px}
 </div>
 <label>命中率目标（%）<input type="number" id="ratio" min="0" max="99.99" step="0.01"></label>
 <label>容差（百分点）<input type="number" id="tolerance" min="0" max="99.99" step="0.01"></label>
-<small class="full">每条测量请求都要达到缓存目标和延迟要求。预热计入请求总数和吞吐。</small>
+<small class="full">每条测量请求分别检查缓存命中率与客户端 SLA。预热计入请求总数和吞吐。</small>
 </div></section>
-<section class="card" id="advanced"><h2><b class="step">5</b>会话、SLA 与观测</h2>
+<section class="card" id="advanced"><h2><b class="step">5</b>会话与客户端 SLA</h2>
 <details><summary>多轮文本会话</summary><div class="fields">
 <label>每个会话最多几轮<input id="session_turns" type="number" min="1" max="100" value="1"></label>
 <label>轮间思考时间（ms）<input id="think_ms" type="number" min="0" value="0"></label>
 <label class="full">单次会话输入上限（tokens）<input id="session_limit" type="number" min="1" max="131072" value="131072"></label>
 <small class="full">设为 1 时使用独立请求。多轮模式会把上轮真实文本回复发回同一推理服务，请关闭分阶段追加模拟工具历史。实际输入会增长，预览长度仅作基线。工具调用、空回复、父轮失败或超限会阻断后续轮次。</small>
 </div></details>
-<details><summary>SLA 阈值（可留空）</summary><div class="fields">
-<small class="full">留空沿用默认值。最后三项默认不启用。整轮判定包含预热，缓存目标逐条检查测量请求。</small>
+<details><summary>客户端 SLA 阈值（可留空）</summary><div class="fields">
+<small class="full">留空沿用默认值，最后三项默认不启用。按客户端发出请求、收到首个有效输出和请求结束的时间逐条判定。整轮门槛含预热。</small>
 <label>TTFT 上限（ms）<input id="ttft_ms" type="number" step="any" placeholder="2000"></label>
 <label>TPOT 上限（ms）<input id="tpot_ms" type="number" step="any" placeholder="200"></label>
 <label>端到端上限（ms）<input id="e2e_ms" type="number" step="any" placeholder="30000"></label>
@@ -204,17 +204,12 @@ main{padding-bottom:36px}
 <details id="searchPanel"><summary>自动升压与缓存校准</summary><div class="fields">
 <small class="full" id="searchHint"></small>
 <div class="full" id="legacySearch" hidden><small id="legacyLevels"></small><button type="button" id="clearLegacy">取消旧版分档</button></div>
-<label>最大步进并发<input type="number" id="maxStep" min="1" max="128" placeholder="留空关闭自动升压"></label>
-<label>搜索并发上限（可选）<input type="number" id="searchLimit" min="1" max="128" placeholder="按负载确定，最高 128"></label>
+<label>最大步进并发<input type="number" id="maxStep" min="1" placeholder="留空关闭自动升压"></label>
+<label>搜索并发上限（可选）<input type="number" id="searchLimit" min="1" placeholder="留空按请求量和输入预算计算"></label>
 <small class="full">全部 SLA 达标才加压。任一项超限后折半回退，直到找到相邻的达标与超限并发，再复测最大达标并发。每次测试都会重新发送整轮请求。</small>
 <label class="full">每档额外校准次数上限<input type="number" id="cache_retries" min="0" max="5" value="0"></label>
-<small class="full">缓存校准只调整下一轮的共享前缀。缓存仍未达标或证据不足时停止搜索。</small>
-</div></details>
-<details><summary>服务端并发观测</summary><div class="fields">
-<label class="full">Prometheus 指标地址<input id="metricsEndpoint" placeholder="http://127.0.0.1:8000/metrics"></label>
-<label>采样间隔（秒）<input id="metricsInterval" type="number" min="0.2" max="60" step="any" value="1"></label>
-<label>模型标签（可选）<input id="metricsModel" placeholder="model_name 或 model 的值"></label>
-<small class="full">只在执行时单独访问指标端点，不附带推理密钥。未指定标签时合计该端点所有同类序列，可能包含其他流量。</small>
+<small class="full">缓存校准只调整下一轮的共享前缀。默认单独报告缓存命中率，自动搜索以客户端 SLA 为准。</small>
+<label id="cacheGate" class="full" hidden>自动搜索的通过条件<select id="requireCache"><option value="off">客户端 SLA</option><option value="on">客户端 SLA 和逐请求缓存命中率</option></select></label>
 </div></details></section></div>
 <aside class="card"><h2>运行计划</h2><div class="hero">单轮预计请求数<strong id="total">—</strong><small id="mix"></small></div>
 <dl><dt>请求内容</dt><dd id="contentSummary"></dd><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>单轮输入基线</dt><dd id="inputTotal"></dd><dt>单轮输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
@@ -226,7 +221,7 @@ main{padding-bottom:36px}
 <dialog id="tuning"><form id="tuneForm">
 <h2>调整并发与 SLA</h2><small id="tuningTarget"></small>
 <div class="fields">
-<label>目标并发<input type="number" id="live_concurrency" min="1" max="128" required></label>
+<label>目标并发<input type="number" id="live_concurrency" min="1" required></label>
 <label>TTFT 上限（ms）<input id="live_ttft_ms" type="number" step="any" placeholder="2000"></label>
 <label>TPOT 上限（ms）<input id="live_tpot_ms" type="number" step="any" placeholder="200"></label>
 <label>端到端上限（ms）<input id="live_e2e_ms" type="number" step="any" placeholder="30000"></label>

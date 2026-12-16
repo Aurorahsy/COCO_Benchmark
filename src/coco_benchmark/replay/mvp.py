@@ -146,7 +146,7 @@ class MvpRunner:
         if self._steady and self._live:
             search = self._run_metadata.get("adaptive_search", {})
             minimum = search.get("min_concurrency", 1)
-            ceiling = min(scheduler.ceiling, search.get("max_concurrency", 128))
+            ceiling = min(scheduler.ceiling, search.get("max_concurrency", self._steady.total))
             if getattr(scheduler, "fixed_width", False):
                 minimum = self._steady.concurrency
             self._live.activate(self._thresholds, ceiling, minimum)

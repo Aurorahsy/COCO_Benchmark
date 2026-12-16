@@ -29,7 +29,7 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
     texts = context.get("texts", [])
     tools = context.get("tools", [])
     base = tokenizer
-    specs = []
+    specs = [None] * plan.total
     prefixes = set()
     namespace = token_hex(6)
     words = [
@@ -130,33 +130,27 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
             branches.add(ids[shared])
             delta = actual - tokenizer.base.count_request(messages, ()) if tools or history else 0
             wave = plan.group(index)
-            specs.append(
-                parse_request_spec(
-                    {
-                        "request_id": plan.request_id(index),
-                        "chain_id": plan.request_id(index)
-                        if plan.session_turns > 1
-                        else f"length{lane}"
-                        if plan.grouped
-                        else ("shared" if pooled else f"lane{int(lane):03d}"),
-                        "messages": history + messages,
-                        "tools": tools,
-                        "workload_tags": {
-                            "prefix_group": str(lane),
-                            "wave": str(wave),
-                            "history_calls": str(calls),
-                            **(
-                                {"stage": str(stage), "maximum": str(maximum)}
-                                if plan.stages
-                                else {}
-                            ),
-                            **({"text_row": str(row + 1)} if row is not None else {}),
-                            "context_delta_tokens": str(delta),
-                            "target_tokens": str(actual),
-                            "lcp_tokens": str(shared) if wave else "",
-                        },
-                    }
-                )
+            specs[index] = parse_request_spec(
+                {
+                    "request_id": plan.request_id(index),
+                    "chain_id": plan.request_id(index)
+                    if plan.session_turns > 1
+                    else f"length{lane}"
+                    if plan.grouped
+                    else ("shared" if pooled else f"lane{int(lane):03d}"),
+                    "messages": history + messages,
+                    "tools": tools,
+                    "workload_tags": {
+                        "prefix_group": str(lane),
+                        "wave": str(wave),
+                        "history_calls": str(calls),
+                        **({"stage": str(stage), "maximum": str(maximum)} if plan.stages else {}),
+                        **({"text_row": str(row + 1)} if row is not None else {}),
+                        "context_delta_tokens": str(delta),
+                        "target_tokens": str(actual),
+                        "lcp_tokens": str(shared) if wave else "",
+                    },
+                }
             )
             built += 1
             if built == needed:
@@ -165,4 +159,4 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
             raise ValueError(
                 f"当前词表仅找到 {built} 个不同的分支，请减少每个前缀的请求数量或更换词表"
             )
-    return sorted(specs, key=lambda r: r.request_id)
+    return specs

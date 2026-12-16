@@ -350,12 +350,13 @@ coco-benchmark report results/window-demo
 
 ### 稳态高级设置
 
-- [会话、SLA 与观测](../README.md#会话sla-与观测) 提供可复制的 YAML、默认阈值和最大请求量示例。`steady` 与 `run` 支持 `--sla` 独立配置文件，留空保留默认阈值。稳态配置单顶层可写 `sla`，命令行单项覆盖同名阈值。
+- [会话与客户端 SLA](../README.md#会话与客户端-sla) 提供可复制的 YAML、默认阈值和最大请求量示例。`steady` 与 `run` 支持 `--sla` 独立配置文件，留空保留默认阈值。稳态配置单顶层可写 `sla`，命令行单项覆盖同名阈值。
 - `steady` 使用 `--session-turns`、`--think-ms`、`--session-limit` 配置连续文本对话。报告的 `sla.steady.session` 区分续接和未发出的阻断请求。工具历史仅回放。
 - [按 SLA 搜索最大并发](../README.md#按-sla-搜索最大并发) 使用 `--concurrency 16 --max-step 16 --max-concurrency 64 --total-requests 100 --tpot-ms 20`。YAML 使用 `load.concurrency`、`search.max_step` 和可选 `search.max_concurrency`。所有门槛同时达标才升压，单项越界即折半，最终复测最高达标并发。缓存校准由 `--cache-retries` 单独控制。
 - [运行中调整并发和 SLA](../README.md#运行中调整并发和-sla) 使用工作台实时面板或 `steady --control-file live.yaml`。并发影响待发请求，最终 SLA 对本轮统一生效。调整记录写入 `input_contract.replay.adjustments` 和 `run.json`，自适应搜索放弃旧边界并在原预算内重启。
 - 查看 `series-*.json` 的 `capacity.status`。相邻并发已确认记为 `boundary`，达到搜索上限记为 `ceiling`。没有达标点、证据不足、复测未通过和主动停止分别为 `no_pass`、`inconclusive`、`unconfirmed`、`stopped`，调整后搜索预算不足记为 `budget`。这些情况的 `best` 为空。复测成功后读取 `best.concurrency`、`best.confirmed_successful_qps`、`best.confirmed_qps`（达标 QPS）、`best.confirmed_output_tps` 和 `best.stable`。每轮单独核验。
-- 服务端指标可通过 `--metrics-endpoint`、`--metrics-model`、`--metrics-interval` 采集。原始并发采样独立保存，不纳入请求事件复算。
+- 工作台和 `steady` 只使用客户端事件判定 SLA。历史 `metrics` 配置不触发网络采集。自动搜索默认单列缓存结果，若还需缓存命中率达标，设置 `search.require_cache: true` 或 `--require-cache`。固定并发与旧列表沿用联合判定。
+- 短请求可用 `steady smoke --input-tokens 128 --concurrency 256 --total-requests 1024 --max-step 256` 预览。上限留空按计划预算推算，也可填 `--max-concurrency 512`。持续并发搜索若实测峰值低于目标则记为 `underfilled`，不推荐最大并发。复测的客户端峰值为 `best.confirmed_peak`。
 - [导入数据与排队](../README.md#导入数据与排队) 说明 CSV、JSON 与 JSONL 字段选择。此处 `steady --dataset` 接受数据文件，旧版 `run --dataset` 仍使用协议数据包。工作台队列仅保留在当前工作台进程中。
 
 ### 离线报告界面

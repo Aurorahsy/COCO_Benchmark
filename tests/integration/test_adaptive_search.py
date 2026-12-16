@@ -25,7 +25,10 @@ def config():
 
 
 def simulate(tmp_path, monkeypatch, cutoff=31, mode="normal"):
-    exp = prepare(config(), tmp_path)
+    raw = config()
+    if mode in ("cache", "missing"):
+        raw["search"]["require_cache"] = True
+    exp = prepare(raw, tmp_path)
     exp.output.mkdir()
     monkeypatch.setattr(runner, "build_waves", lambda *_: [])
     levels = []
@@ -76,6 +79,7 @@ def simulate(tmp_path, monkeypatch, cutoff=31, mode="normal"):
             report,
             run_id=str(len(levels)),
             healthy=not (mode == "client" and n == 32),
+            peak_in_flight=n - int(mode == "underfilled" and n == 32),
             failed=0,
             stable=True,
             goodput_qps=100 - n,
@@ -125,6 +129,7 @@ def test_start_too_high_and_ceiling(tmp_path, monkeypatch, cutoff, status, best)
         ("missing", "inconclusive"),
         ("cache", "inconclusive"),
         ("client", "inconclusive"),
+        ("underfilled", "underfilled"),
         ("confirm_fail", "unconfirmed"),
     ],
 )
@@ -185,7 +190,7 @@ def test_cli_and_yaml_budget(monkeypatch, capsys):
     preview, _ = json.JSONDecoder().raw_decode(capsys.readouterr().out)
     assert preview["budget"] == prepare(raw).preview()["budget"]
     assert preview["sla"]["tpot_ms"] == 20
-    for invalid in (0, True, 1.5, 129):
+    for invalid in (0, True, 1.5, -1):
         with pytest.raises(ValueError):
             portable({**raw, "search": {"max_step": invalid}})
     raw["load"]["total_requests"] = 40

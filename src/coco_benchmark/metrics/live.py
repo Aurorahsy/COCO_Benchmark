@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections import Counter
 from dataclasses import asdict
 from threading import Lock
 from time import perf_counter_ns
 
 from coco_benchmark.domain.response import ResponseEventType as Event
 
+from .sla import SlaThresholds, request_decision
+
 
 class LiveMetrics:
     def __init__(self, plan):
         self.adjustable = False
         self.target = plan.concurrency
-        self.max_target = 128
+        self.max_target = plan.total
         self.min_target = 1
         self.limits = {}
         self.changes = []
-        self.server = None
+        self.measured = []
+        self.sla_counts = Counter()
+        self.thresholds = SlaThresholds()
         self.trial = 1
         self.trials = []
         self.plan = plan
@@ -42,6 +47,7 @@ class LiveMetrics:
 
     def activate(self, sla, ceiling, minimum=1):
         with self.lock:
+            self.thresholds = sla
             self.limits = asdict(sla)
             self.max_target = ceiling
             self.min_target = minimum
@@ -80,6 +86,11 @@ class LiveMetrics:
                         "sla": limits,
                     }
                 )
+                if limits != self.limits:
+                    self.thresholds = SlaThresholds(**limits)
+                    self.sla_counts = Counter(
+                        request_decision(item, self.thresholds) for item in self.measured
+                    )
                 self.target, self.limits = target, limits
             return {
                 "revision": len(self.changes),
@@ -136,6 +147,9 @@ class LiveMetrics:
                 self.active.pop(index, None)
                 self.done += 1
                 self.warmup_done += index < self.plan.warmup
+                if index >= self.plan.warmup:
+                    self.measured.append(summary)
+                    self.sla_counts[request_decision(summary, self.thresholds)] += 1
                 self.end = max(self.end or 0, now)
                 if not summary.success:
                     self.failed += 1
@@ -162,7 +176,12 @@ class LiveMetrics:
             return {
                 "trial": self.trial,
                 "trials": self.trials,
-                "server": self.server,
+                "client_checks": {
+                    "passed": self.sla_counts["pass"],
+                    "failed": self.sla_counts["fail"] + self.sla_counts["error"],
+                    "unknown": self.sla_counts["unknown"],
+                    "measured": len(self.measured),
+                },
                 "total": self.plan.total,
                 "done": self.done,
                 "failed": self.failed,
@@ -213,9 +232,11 @@ class LiveMetrics:
         def metric(k):
             return "—" if s[k] is None else f"{s[k]:.2f}"
 
-        server = s["server"]
-        if server:
-            phase += f" 服务端运行 {server['running'] if server['running'] is not None else '—'} 等待 {server['waiting'] if server['waiting'] is not None else '—'}"
+        checks = s["client_checks"]
+        phase += (
+            f" 客户端单请求 SLA {checks['passed']}/{checks['measured']} "
+            f"未达标 {checks['failed']} 未知 {checks['unknown']}"
+        )
         print(
             f"[第 {s['trial']} 次 · {phase}] 完成 {s['done']}/{s['total']} 失败 {s['failed']} "
             f"在途 {s['active']}/{s['concurrency']} TTFT {metric('ttft_ms')} ms "

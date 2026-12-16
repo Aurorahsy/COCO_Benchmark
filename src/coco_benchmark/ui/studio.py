@@ -127,6 +127,8 @@ class Studio:
                     index=self.paths.index(path),
                     decision=result["decision"],
                     best=result.get("best"),
+                    client_sla=result.get("client_sla"),
+                    cache=result.get("cache"),
                     capacity=result.get("capacity"),
                     blocked=result.get("session", {}).get("blocked", 0),
                 )
