@@ -45,6 +45,7 @@ class SteadyPlan:
     requests_per_second: float | None = None
     seed: int = 42
     buckets: tuple[LengthBucket, ...] | None = None
+    stages: tuple[int, ...] | None = None
 
     @classmethod
     def from_load(cls, load):
@@ -94,6 +95,18 @@ class SteadyPlan:
                 raise ValueError("各档输入长度必须不同")
             if len({b.max_output_tokens is None for b in buckets}) > 1:
                 raise ValueError("请统一设置输出上限，或逐档填写所有输出上限")
+        if self.stages is not None:
+            if (
+                not isinstance(self.stages, (list, tuple))
+                or len(self.stages) < 2
+                or any(type(v) is not int or not 1 <= v <= 100 for v in self.stages)
+                or sorted(set(self.stages)) != list(self.stages)
+                or self.stages[-1] != 100
+            ):
+                raise ValueError("阶段须为递增的正整数百分比，至少两段，最后为 100")
+            object.__setattr__(self, "stages", tuple(self.stages))
+            if len(self.stages) * len(self.weights) > 128:
+                raise ValueError("档位数与阶段数的乘积不能超过 128")
         if self.total_requests is not None:
             if type(self.total_requests) is not int or self.total_requests <= self.warmup:
                 raise ValueError("总条数须大于预热条数，至少保留一条测量请求。")
@@ -118,25 +131,35 @@ class SteadyPlan:
             x = getattr(self, name)
             if type(x) not in (float, int) or not 0 <= x < 1:
                 raise ValueError(f"{name} must be in [0, 1)")
-        for length in self.weights:
+        if self.stages and any(
+            len({self.stage_length(n, t) for t in self.stages}) != len(self.stages)
+            for n in self.weights
+        ):
+            raise ValueError("部分阶段取整后长度相同，请调整阶段或输入长度")
+        for n, t in self.cells:
+            length = self.stage_length(n, t)
             shared = self.prefix(length)
             if not 0 < shared < length:
                 raise ValueError("ratio must leave a shared prefix and a private suffix")
             if not self.matches(shared, length):
                 raise ValueError("target ratio is unreachable at this length and tolerance")
-        if self.buckets:
+        if self.grouped:
             try:
                 counts = quotas(self.total - self.warmup, self.weights)
             except ValueError:
                 raise ValueError("各档占比之和必须等于 100%") from None
-            if not all(counts.values()):
-                raise ValueError("部分档位分配不到测量请求，请增加总条数或调整占比")
+            if min(counts.values()) < len(self.steps):
+                raise ValueError("部分档位或阶段分配不到测量请求，请增加总条数或调整占比")
         if sum(self.lengths) > 16_777_216:
             raise ValueError("plan exceeds 16M input tokens or 20000 requests")
 
     def settings(self):
         """Omit inactive fixed-length defaults from previews, exports and receipts."""
         settings = asdict(self)
+        if self.stages:
+            settings["stages"] = list(self.stages)
+        else:
+            settings.pop("stages")
         if self.buckets:
             settings.pop("input_tokens")
             settings["buckets"] = [
@@ -157,47 +180,97 @@ class SteadyPlan:
         )
 
     @property
+    def steps(self):
+        return self.stages or (100,)
+
+    @property
+    def grouped(self):
+        return bool(self.buckets or self.stages)
+
+    @cached_property
+    def cells(self):
+        # Different targets can coincide at an intermediate length. Keep their
+        # cache prefixes and output caps separate throughout replay.
+        return tuple((n, t) for t in self.steps for n in self.weights)
+
+    @property
     def warmup(self):
-        return max(self.concurrency, len(self.buckets or ()))
+        return max(self.concurrency, len(self.cells))
+
+    @staticmethod
+    def stage_length(n, t):
+        return round(Fraction(n * t, 100))
+
+    @cached_property
+    def assignments(self):
+        if not self.stages:
+            warm = sorted(self.weights) + weighted_tokens(
+                self.warmup - len(self.cells), self.weights, "warmup"
+            )
+            measured = weighted_tokens(self.total - self.warmup, self.weights, "measurement")
+            return tuple((n, 100) for n in warm + measured)
+        warm = list(self.cells)
+        for i, n in enumerate(
+            weighted_tokens(self.warmup - len(self.cells), self.weights, "warmup")
+        ):
+            warm.append((n, self.steps[i % len(self.steps)]))
+        warm.sort(key=lambda pair: pair[1])
+        counts = quotas(self.total - self.warmup, self.weights)
+        measured = []
+        for i, t in enumerate(self.steps):
+            stage = []
+            for n, count in counts.items():
+                base, extra = divmod(count, len(self.steps))
+                stage.extend([(n, t)] * (base + (i < extra)))
+            random.Random(f"measurement:{t}").shuffle(stage)
+            measured.extend(stage)
+        return tuple(warm + measured)
+
+    def prefix_group(self, index):
+        n, t = self.assignments[index]
+        if self.stages:
+            return f"{n}-s{t}"
+        if self.buckets:
+            return str(n)
+        return str(index % self.concurrency if self.schedule == "waves" else 0)
 
     @cached_property
     def lengths(self):
-        if not self.buckets:
-            return (self.input_tokens,) * self.total
-        # One anchor per length, then proportionally distribute extra warmups.
-        warm = sorted(self.weights) + weighted_tokens(
-            self.warmup - len(self.buckets), self.weights, "warmup"
-        )
-        measured = weighted_tokens(self.total - self.warmup, self.weights, "measurement")
-        return tuple(warm + measured)
+        targets = {pair: self.stage_length(*pair) for pair in self.cells}
+        return tuple(targets[pair] for pair in self.assignments)
 
     @cached_property
     def caps(self):
         limits = {b.input_tokens: b.max_output_tokens for b in self.buckets or ()}
-        return tuple(limits.get(n) or self.max_output_tokens for n in self.lengths)
+        return tuple(limits.get(n) or self.max_output_tokens for n, _ in self.assignments)
 
     def prefix(self, length):
         return round(length * Fraction(str(self.ratio)))
 
     def distribution(self):
-        warm = Counter(self.lengths[: self.warmup])
-        measured = Counter(self.lengths[self.warmup :])
-        limits = dict(zip(self.lengths, self.caps, strict=True))
+        warm = Counter(self.assignments[: self.warmup])
+        measured = Counter(self.assignments[self.warmup :])
+        limits = dict(zip(self.assignments, self.caps, strict=True))
+        weights = self.weights
+        rows = []
+        for n, t in self.cells:
+            length = self.stage_length(n, t)
+            rows.append(
+                {
+                    **({"maximum": n, "stage": t} if self.stages else {}),
+                    "input_tokens": length,
+                    "weight": weights[n],
+                    "shared": self.prefix(length),
+                    "max_output_tokens": limits[n, t],
+                    "warmup": warm[n, t],
+                    "measured": measured[n, t],
+                }
+            )
         return {
             "warmup": self.warmup,
             "input_total": sum(self.lengths),
             "output_limit": sum(self.caps),
-            "distribution": [
-                {
-                    "input_tokens": n,
-                    "weight": weight,
-                    "shared": self.prefix(n),
-                    "max_output_tokens": limits[n],
-                    "warmup": warm[n],
-                    "measured": measured[n],
-                }
-                for n, weight in self.weights.items()
-            ],
+            "distribution": rows,
         }
 
     def group(self, index):
@@ -224,7 +297,7 @@ class SteadyPlan:
 
     @property
     def shared(self):
-        return None if self.buckets else self.prefix(self.input_tokens)
+        return None if self.grouped else self.prefix(self.input_tokens)
 
     @property
     def total(self):
@@ -348,7 +421,7 @@ def evaluate_waves(
             "output_mismatch": mismatch,
             "output_unknown": missing,
         }
-    if plan.buckets:
+    if plan.grouped:
         output["buckets"] = _bucket_results(by_id, plan)
     return {
         **output,
@@ -372,18 +445,19 @@ def evaluate_waves(
 
 
 def _bucket_results(by_id, plan):
-    warm = {n: [] for n in plan.weights}
-    measured = {n: [] for n in plan.weights}
-    for i, n in enumerate(plan.lengths):
+    warm = {n: [] for n in plan.cells}
+    measured = {n: [] for n in plan.cells}
+    for i, n in enumerate(plan.assignments):
         row = by_id.get(plan.request_id(i))
         if row:
             (warm if i < plan.warmup else measured)[n].append(row)
     results = []
     for bucket in plan.distribution()["distribution"]:
         n = bucket["input_tokens"]
-        samples = measured[n]
+        cell = (bucket.get("maximum", n), bucket.get("stage", 100))
+        samples = measured[cell]
         if samples and (
-            not warm[n] or min(r.started for r in samples) < min(r.terminal for r in warm[n])
+            not warm[cell] or min(r.started for r in samples) < min(r.terminal for r in warm[cell])
         ):
             raise ValueError("measurement started before this length was warmed")
         items = [r.summary for r in samples]
@@ -392,7 +466,7 @@ def _bucket_results(by_id, plan):
         results.append(
             {
                 **bucket,
-                "warmup_completed": len(warm[n]),
+                "warmup_completed": len(warm[cell]),
                 "completed": len(items),
                 "successful": len(ok),
                 "hits": states.count("pass"),

@@ -116,11 +116,26 @@ class WaveScheduler:
     async def _refill(self, lanes, send):
         # Only the owner loop mutates these queues. A slow warmup blocks its
         # own prefix, while other lengths can immediately refill free slots.
-        ready = list(range(self.plan.warmup if self.plan.buckets else self.plan.total))
+        ready = list(range(self.plan.warmup if self.plan.grouped else self.plan.total))
         waiting = {}
-        if self.plan.buckets:
+        if self.plan.grouped:
             for i in range(self.plan.warmup, self.plan.total):
-                waiting.setdefault(self.plan.lengths[i], []).append(i)
+                waiting.setdefault(self.plan.assignments[i], []).append(i)
+
+        warmed = set()
+
+        def release(index):
+            # Keep stages ordered within a target, even when its later
+            # warmups finish first. Other targets keep refilling independently.
+            maximum, stage = self.plan.assignments[index]
+            warmed.add((maximum, stage))
+            for step in self.plan.steps:
+                key = (maximum, step)
+                if key not in warmed:
+                    break
+                for i in waiting.pop(key, ()):
+                    heappush(ready, i)
+            self.changed.set()
 
         async def next_index():
             while not self.stopping():
@@ -169,9 +184,7 @@ class WaveScheduler:
                     active_bytes -= size
                     del request
                 if waiting and index < self.plan.warmup:
-                    for i in waiting.pop(self.plan.lengths[index], ()):
-                        heappush(ready, i)
-                    self.changed.set()
+                    release(index)
 
         workers = [asyncio.create_task(worker(lane)) for lane in lanes]
         try:

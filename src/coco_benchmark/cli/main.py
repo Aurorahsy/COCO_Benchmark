@@ -92,6 +92,26 @@ def build_parser() -> argparse.ArgumentParser:
     steady.add_argument("--save-template", metavar="NAME", help="save a reusable local plan")
     steady.add_argument("--concurrency", type=int)
     steady.add_argument(
+        "--texts-file", type=Path, help="UTF-8 text, one measurement prompt per line"
+    )
+    steady.add_argument(
+        "--stages", help="increasing input percentages ending in 100, e.g. 50,75,100"
+    )
+    tools = steady.add_mutually_exclusive_group()
+    tools.add_argument(
+        "--auto-tools", action="store_true", help="generate synthetic tool calls and results"
+    )
+    tools.add_argument("--tool-context", type=Path, help="JSON containing tools and history")
+    tools.add_argument(
+        "--no-tools", action="store_true", help="remove tool definitions and history"
+    )
+    steady.add_argument(
+        "--grow-tools",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="append one complete history block per stage",
+    )
+    steady.add_argument(
         "--schedule",
         choices=("continuous", "waves", "steady", "poisson"),
         help="refill each free slot (default), synchronize waves, or pace arrivals",

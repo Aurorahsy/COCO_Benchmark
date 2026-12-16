@@ -344,6 +344,8 @@ coco-benchmark report results/window-demo
 
 使用 `coco-benchmark steady mixed` 预览 70 条短输入、30 条长输入和 2 条预热。工作台可在「输入长度分布」选择「长短混合」。详见[配置各档占比与输出上限](../README.md#长短混合)。在核验结果的 `sla.steady.buckets` 中，`measured` 是计划测量条数，`completed` 是实际完成测量条数，`warmup_completed` 单独列出。
 
+可通过 [自由组合测试场景](../README.md#自由组合测试场景) 同时使用 `--texts-file`、`--stages`、`--grow-tools`、`--bucket` 和 `--schedule`。工具输入可由 `--auto-tools` 生成或通过 `--tool-context` 传入。分阶段报告中的 `maximum` 表示所在档的最终长度，`stage` 表示百分比，`input_tokens` 表示该阶段实际计划长度。请求详情中的历史调用数和模型本次输出的调用数分别统计。
+
 工作台点击「提前终止并生成报告」，或在 `steady --execute` 运行期间按 Ctrl+C，等待核验完成。CLI 返回 130 并打印报告目录。详见[提前终止并生成报告](../README.md#提前终止并生成报告)。
 
 ### 离线报告界面

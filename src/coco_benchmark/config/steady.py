@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import yaml
 
-from coco_benchmark.domain.chat import history_messages, tool_schema
 from coco_benchmark.metrics.steady import SteadyPlan
+from coco_benchmark.workload.synthetic.composition import composition
 from coco_benchmark.workload.tokenization import HuggingFaceTokenizer, SimpleTokenizer
 
 from .connection import normalize_endpoint
@@ -216,7 +216,16 @@ class Experiment:
 
     def preview(self, specs=()):
         deltas = [int(r.workload_tags["context_delta_tokens"]) for r in specs]
+        counts = [int(r.workload_tags["history_calls"]) for r in specs]
+        distribution = self.plan.distribution()
+        if self.plan.stages and specs:
+            by_stage = dict(zip(self.plan.assignments, counts, strict=True))
+            for row in distribution["distribution"]:
+                row["history_calls"] = by_stage[row["maximum"], row["stage"]]
         return {
+            "text_rows": len(self.context.get("texts", [])),
+            "grow_tools": self.context.get("grow", False),
+            **({"history_call_range": [min(counts), max(counts)]} if counts else {}),
             **({"context_delta_tokens": [min(deltas), max(deltas)]} if deltas else {}),
             "endpoint": self.endpoint if self.exact else self.endpoint + "/v1/chat/completions",
             "model": self.model,
@@ -231,13 +240,14 @@ class Experiment:
             "tools": len(self.context["tools"]),
             "history_calls": sum(len(m.get("tool_calls", [])) for m in self.context["history"]),
             "total": self.plan.total,
-            **self.plan.distribution(),
+            **distribution,
         }
 
 
 def prepare(raw, base=Path(".")):
     if not isinstance(raw, dict) or set(raw) - {
         "context",
+        "texts",
         "description",
         "endpoint",
         "api_url",
@@ -278,6 +288,7 @@ def prepare(raw, base=Path(".")):
     elif next(iter(auth.values())) is not True:
         raise ValueError("prompt or disabled must be true")
     plan = SteadyPlan.from_load(raw.get("load", {}))
+    context = composition(raw, plan)
     output = _path(base, raw.get("output_dir", "results"))
     try:
         tokenizer = load_tokenizer(raw.get("tokenizer"), base)
@@ -285,13 +296,6 @@ def prepare(raw, base=Path(".")):
         raise ValueError("install coco-benchmark[tokenizers]") from None
     except (OSError, RuntimeError, json.JSONDecodeError) as e:
         raise ValueError("cannot load tokenizer. Check repository, revision and local files") from e
-    context = raw.get("context", {})
-    if not isinstance(context, dict) or set(context) - {"tools", "history"}:
-        raise ValueError("context expects tools and history")
     if (context.get("tools") or context.get("history")) and isinstance(tokenizer, BodyTokenizer):
         raise ValueError("仅正文模式无法统计工具和历史消息，请改用完整聊天模板。")
-    context = {
-        "tools": [tool_schema(t) for t in context.get("tools", [])],
-        "history": history_messages(context.get("history", [])),
-    }
     return Experiment(endpoint, exact, model.strip(), plan, tokenizer, output, auth, context)

@@ -9,6 +9,9 @@ a{color:var(--blue);text-decoration:none;font-weight:600}
 .fields label,.fields .full{display:grid;gap:6px;font-weight:550}
 .fields input,.fields select{width:100%;font-weight:400;height:42px}
 .fields .full{grid-column:1/-1}
+.fields textarea{font:13px/1.6 monospace;width:100%;min-width:0;padding:10px;border:1px solid var(--border);border-radius:8px;resize:vertical}
+#textsPanel .line{flex-wrap:wrap}
+#textCount{color:var(--blue)}
 .bucketRow{display:grid;grid-template-columns:1.2fr 1fr 1.2fr auto;gap:8px;align-items:end;margin-bottom:10px}
 .bucketRow.uniform{grid-template-columns:1.2fr 1fr auto}
 .bucketRow label,.bucketRow input{min-width:0;font-size:13px}
@@ -115,11 +118,25 @@ main{padding-bottom:36px}
 <option value="body">仅正文 · 不计模板，不能带工具或历史</option>
 </select></label>
 <small class="full" id="hint"></small>
-<details class="full" id="toolPanel"><summary>工具定义与调用历史（可选）</summary>
-<label>工具上下文 JSON<textarea rows="8" spellcheck="false" id="context" placeholder='{"tools":[],"history":[]}' style="font:13px/1.6 monospace;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;resize:vertical"></textarea></label>
-<small>计入输入长度和共享前缀。将随请求发送并写入下载的配置单，请勿填写敏感信息。</small></details>
 </div></section>
-<section class="card"><h2><b class="step">3</b>并发与缓存目标</h2><div class="fields">
+<section class="card"><h2><b class="step">3</b>请求内容与增长</h2><div class="fields">
+<label>测量文本<select id="textMode"><option value="auto">合成问题</option><option value="custom">自定义文本 · 每行一条</option></select></label>
+<label>工具调用<select id="toolMode"><option value="none">不带工具</option><option value="auto">自动生成调用与返回</option><option value="json">手写工具与历史 JSON</option></select></label>
+<div id="textsPanel" class="full" hidden>
+<label>测量文本列表<textarea id="texts" rows="5" placeholder="总结以上记录。&#10;列出关键时间点。"></textarea></label>
+<div class="line"><button id="readTexts" type="button">导入 TXT</button><input id="textFile" type="file" accept=".txt,text/plain" hidden><button type="button" id="matchRows">每行测量一次</button></div>
+<small id="textCount"></small>
+<small>预热使用合成问题。测量按顺序循环取行，保留原文作为末尾问题，添加共享前缀与填充文本以满足长度。</small>
+</div>
+<label id="toolPanel" class="full" hidden>工具上下文 JSON<textarea rows="8" spellcheck="false" id="context" placeholder='{"tools":[],"history":[]}'></textarea></label>
+<small class="full" id="toolHint" hidden></small>
+<label>输入增长<select id="growth"><option value="off">直接达到目标长度</option><option value="steps">按阶段渐进</option></select></label>
+<label id="stageField" hidden>各阶段占目标长度（%）<input id="stages" type="text" value="50,75,100" placeholder="50,75,100"></label>
+<label class="full" id="growField" hidden>工具历史增长<select id="growTools"><option value="fixed">保持相同历史</option><option value="grow">每阶段追加一组调用与返回</option></select></label>
+<small class="full" id="stageHint" hidden>将下方各档输入长度视为上限，按递增百分比分段，最后一段为 100。每档每阶段单独预热，测量按阶段推进。工具历史计入输入预算。</small>
+<small class="full" id="contentHint" hidden>自定义文本和工具历史将随请求发送，并写入另存的模板和导出的 YAML。请勿填写敏感信息。</small>
+</div></section>
+<section class="card"><h2><b class="step">4</b>并发与缓存目标</h2><div class="fields">
 <label>请求调度<select id="schedule">
 <option value="continuous">持续并发 · 完成即补位</option>
 <option value="steady">等间隔到达</option>
@@ -149,7 +166,7 @@ main{padding-bottom:36px}
 <small class="full">每条测量请求都要达到缓存目标和延迟要求。预热计入请求总数和吞吐。</small>
 </div></section></div>
 <aside class="card"><h2>运行计划</h2><div class="hero">预计请求总数<strong id="total">—</strong><small id="mix"></small></div>
-<dl><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>总输入</dt><dd id="inputTotal"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
+<dl><dt>请求内容</dt><dd id="contentSummary"></dd><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>总输入</dt><dd id="inputTotal"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
 <div id="bucketSummary" role="status" hidden></div>
 <small>预览仅构建负载，远程词表可能需要下载。启动后会调用推理 API，可能产生费用。</small>
 <button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>

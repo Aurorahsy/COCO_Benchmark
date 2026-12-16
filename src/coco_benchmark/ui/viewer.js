@@ -96,9 +96,10 @@ function switchScope(useWindow){
         for(const value of values)tr.append(el(tag,value));
         table.append(tr);
       }
-      row("th",["输入 → 上限","目标占比","前缀","预热","测量","成功","缓存达标","缓存未知","TTFT P90 · ms","TPOT P90 · ms","输入偏差 / 未知","强制输出偏差 / 输出未知"]);
+      const staged=steady.buckets.some(b=>b.stage);
+      row("th",[...(staged?["最大输入 · 阶段"]:[]),"输入 → 上限","档位占比","前缀","预热","测量","成功","缓存达标","缓存未知","TTFT P90 · ms","TPOT P90 · ms","输入偏差 / 未知","强制输出偏差 / 输出未知"]);
       for(const b of steady.buckets){
-        row("td",[fmt(b.input_tokens,0)+" → "+fmt(b.max_output_tokens,0),pct(b.weight),b.shared,
+        row("td",[...(staged?[fmt(b.maximum,0)+" · "+b.stage+"%"]:[]),fmt(b.input_tokens,0)+" → "+fmt(b.max_output_tokens,0),pct(b.weight),b.shared,
           b.warmup_completed+" / "+b.warmup,b.completed+" / "+b.measured,b.successful,b.hits,b.unknown,
           fmt(b.ttft_p90_ms),fmt(b.tpot_p90_ms),b.input_mismatch+" / "+b.input_unknown,
           (b.output_mismatch??"—")+" / "+b.output_unknown]);
@@ -237,6 +238,10 @@ async function details(row){
     if(id!==revision||$("title").textContent!==row.id)return;
     const d=$("detail");
     d.textContent="链 "+row.chain+"　·　"+statusText[verdict(row)]+"\n调度迟到 "+fmt(row.lag)+" ms　·　首输出 "+fmt(row.ttft==null?null:row.start+row.ttft)+" ms\n输出预算 "+(row.cap??"未知")+"　·　"+(row.budget??"未知")+"\n事件序号与类型 / 距尝试开始";
+    if(row.history_calls!=null){
+      const info=(row.stage?"阶段 "+row.stage+"% · ":"")+"历史调用 "+row.history_calls+" 次"+(row.text_row?" · 文本第 "+row.text_row+" 行":"");
+      d.textContent=info+"\n"+d.textContent;
+    }
     for(const [seq,type,time] of events){
       const line=el("div",null,"line");line.append(el("span",seq+"　"+type),el("span",fmt(time,3)+" ms"));d.append(line);
     }

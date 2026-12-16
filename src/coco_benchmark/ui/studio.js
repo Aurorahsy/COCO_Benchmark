@@ -69,7 +69,7 @@ function fillPresets(selected,label="未保存的配置"){
   select.replaceChildren();
   if(!selected)select.add(new Option(label,""));
   group(select,"我的模板",saved.map(name=>[name,name]));
-  group(select,"内置预设",Object.entries(configs).filter(([name])=>!saved.includes(name)).map(([name,c])=>[c.description||name,name]));
+  group(select,"完整配置示例",Object.entries(configs).filter(([name])=>name!=="tools"&&!saved.includes(name)).map(([name,c])=>[c.description||name,name]));
   select.value=selected;
 }
 async function loadOptions(initial=false){
@@ -122,22 +122,25 @@ function renderDistribution(data){
   $("limit").textContent=fmt(data.output_limit)+" tokens";
   $("bucketSummary").replaceChildren(...data.distribution.map(b=>{
     const line=document.createElement("div"), detail=document.createElement("small");
-    line.textContent=fmt(b.input_tokens)+" → "+fmt(b.max_output_tokens)+" tokens · "+fmt(b.weight*100,6)+"%";
-    detail.textContent=fmt(b.warmup)+" 条预热 + "+fmt(b.measured)+" 条测量 · 前缀 "+fmt(b.shared);
+    line.textContent=(b.stage?fmt(b.maximum)+" 档 · "+b.stage+"% · ":"")+fmt(b.input_tokens)+" → "+fmt(b.max_output_tokens)+" tokens · "+fmt(b.weight*100,6)+"%";
+    detail.textContent=fmt(b.warmup)+" 条预热 + "+fmt(b.measured)+" 条测量 · 前缀 "+fmt(b.shared)+(b.history_calls!=null?" · "+b.history_calls+" 次历史调用":"");
     line.append(detail);
     return line;
   }));
 }
 function updateBuckets(){
   const mixed=$("lengthMode").value==="mixed", per=$("outputMode").value==="per";
-  $("bucketEditor").hidden=$("outputModeField").hidden=$("bucketSummary").hidden=!mixed;
+  $("bucketEditor").hidden=$("outputModeField").hidden=!mixed;
+  $("bucketSummary").hidden=!mixed&&$("growth").value!=="steps";
   $("capField").hidden=mixed&&per;
   $("fixedField").hidden=mixed;
   distributionVersion++;
   if(distributionTimer)clearTimeout(distributionTimer);
   if(!mixed)return;
   if(!bucketRows.length){
-    for(const b of configs.mixed.load.buckets)addBucket(b);
+    const length=$("input_tokens").valueAsNumber||512;
+    addBucket({input_tokens:length,weight:.7});
+    addBucket({input_tokens:length<=32768?length*4:Math.floor(length/4),weight:.3});
   }
   for(const {row,cap,remove} of bucketRows){
     cap.label.hidden=!per;
@@ -160,10 +163,34 @@ function estimateDistribution(load){
     }
   },150);
 }
+function warmupCount(v){
+  return Math.max(v.concurrency,(v.buckets?.length??1)*(v.stages?.length??1));
+}
+function textRows(){return $("texts").value.split(/\r?\n/).filter(s=>s.trim())}
+$("readTexts").onclick=()=>$("textFile").click();
+$("textFile").onchange=()=>busy(async()=>{
+  const file=$("textFile").files[0];$("textFile").value="";
+  if(!file)return;
+  if(file.size>131072)throw Error("工作台支持 128 KiB 以内的文件。更大文本请用 CLI --texts-file。");
+  $("texts").value=await file.text();update();
+});
+$("matchRows").onclick=()=>{
+  const rows=textRows().length;
+  if(!rows){note("请先填写测量文本","error");return}
+  $("sizeMode").value="total";
+  $("total_requests").value=warmupCount(config().load)+rows;
+  update();
+};
 function apply(raw){
   const v=raw.load, tok=raw.tokenizer, previousEndpoint=currentEndpoint();
-  $("context").value=raw.context?JSON.stringify(raw.context,null,2):"";
-  $("toolPanel").open=!!raw.context;
+  $("textMode").value=raw.texts?"custom":"auto";
+  $("texts").value=(raw.texts||[]).join("\n");
+  const {auto,grow,...manual}=raw.context||{};
+  $("toolMode").value=auto?"auto":raw.context?"json":"none";
+  $("context").value=raw.context&&!auto?JSON.stringify(manual,null,2):"";
+  $("growth").value=v.stages?"steps":"off";
+  $("stages").value=(v.stages||[50,75,100]).join(",");
+  $("growTools").value=grow?"grow":"fixed";
   $("endpoint").value=raw.api_url||raw.endpoint;$("kind").value=raw.api_url?"api_url":"endpoint";
   $("model").value=raw.model;
   // The workload owns the model, tokenizer and load. Credentials belong to the operator.
@@ -179,7 +206,7 @@ function apply(raw){
   $("rps").value=v.requests_per_second??1;
   $("seed").value=v.seed??42;
   $("sizeMode").value=v.total_requests!=null||$("schedule").value!=="waves"?"total":"rounds";
-  const warmup=Math.max(v.concurrency,v.buckets?.length??0);
+  const warmup=warmupCount(v);
   $("total_requests").value=v.total_requests??warmup+v.concurrency*v.rounds;
   $("rounds").value=v.rounds??Math.ceil((v.total_requests-warmup)/v.concurrency);
   $("lengthMode").value=v.buckets?"mixed":"fixed";
@@ -209,6 +236,7 @@ function config(){
       ...(per?{max_output_tokens:cap.input.valueAsNumber}:{})
     }));
   }
+  if($("growth").value==="steps")load.stages=$("stages").value.split(/[,，]/).map(Number);
   load.schedule=$("schedule").value;
   if(["steady","poisson"].includes(load.schedule))load.requests_per_second=$("rps").valueAsNumber;
   if(load.schedule==="poisson")load.seed=$("seed").valueAsNumber;
@@ -219,7 +247,16 @@ function config(){
 }
 function completeConfig(){
   const cfg=config();
-  if($("context").value.trim())cfg.context=JSON.parse($("context").value);
+  if($("textMode").value==="custom")cfg.texts=textRows();
+  const mode=$("toolMode").value;
+  if(mode==="auto")cfg.context={auto:true};
+  if(mode==="json"){
+    try{cfg.context=JSON.parse($("context").value)}
+    catch{throw Error("请填写有效的工具 JSON，包含 tools 或 history。")}
+    if(!cfg.context||Array.isArray(cfg.context)||typeof cfg.context!=="object"||
+       Object.keys(cfg.context).some(k=>!["tools","history"].includes(k)))throw Error("手写工具 JSON 只支持 tools 和 history");
+  }
+  if(cfg.context&&cfg.load.stages&&$("growTools").value==="grow")cfg.context.grow=true;
   return cfg;
 }
 function update(e){
@@ -243,19 +280,30 @@ function update(e){
   const byTotal=$("sizeMode").value==="total";
   $("roundField").hidden=byTotal;$("totalField").hidden=!byTotal;
   updateBuckets();
-  const v=config().load,warmup=Math.max(v.concurrency,v.buckets?.length??0);
+  const v=config().load,warmup=warmupCount(v);
   const n=byTotal?v.total_requests:warmup+v.concurrency*v.rounds;
   const valid=Number.isInteger(n)&&Number.isInteger(v.concurrency)&&n>warmup&&v.concurrency>0;
+  const staged=!!v.stages,custom=$("textMode").value==="custom",tools=$("toolMode").value;
+  $("textsPanel").hidden=!custom;
+  $("toolPanel").hidden=tools!=="json";
+  $("toolHint").hidden=tools==="none";
+  $("toolHint").textContent=(tools==="auto"?"生成 lookup 函数定义、查询参数与返回记录。":"保留提供的工具定义、调用参数和匹配的返回。")+"只回放历史，不执行工具。";
+  $("contentHint").hidden=!custom&&tools!=="json";
+  $("stageField").hidden=$("stageHint").hidden=!staged;
+  $("growField").hidden=!staged||tools==="none";
+  const count=custom?textRows().length:0;
+  $("textCount").textContent=fmt(count)+" 行文本 · "+fmt(n-warmup)+" 条测量"+(count>n-warmup?" · 请增加条数":count&&count<n-warmup?" · 循环取用":"");
+  $("contentSummary").textContent=(custom?fmt(count)+" 行文本":"合成问题")+(tools==="none"?"":tools==="auto"?" · 合成工具":" · 自定义工具")+(staged?" · "+v.stages.length+" 阶段":"");
   const waves=v.schedule==="waves",paced=["steady","poisson"].includes(v.schedule);
   $("concurrencyLabel").textContent=paced?"并发上限":"目标并发";
   $("groupsOption").textContent=waves?"按测量轮数":"按测量组数";
   $("groupsLabel").textContent=waves?"测量轮数":"测量组数";
   $("rateField").hidden=!paced;
   $("seedField").hidden=v.schedule!=="poisson";
-  $("scheduleHint").textContent=waves?(v.buckets?"每档使用独立前缀。":"每个线程使用独立前缀。")+"等本轮全部结束，再同时发下一轮。":
+  $("scheduleHint").textContent=waves?(staged?"每档每阶段使用独立前缀。":v.buckets?"每档使用独立前缀。":"每个线程使用独立前缀。")+"等本轮全部结束，再同时发下一轮。":
     (paced?"按目标速率安排请求，并发达到上限时排队，实际在途数可能低于上限。":"先填满并发，任一请求结束就补下一条。全部发出后，在途数自然下降。")+
-    (v.buckets?"每档首条预热结束后即可测量该档。":"前 "+fmt(v.concurrency)+" 条预热同一前缀，测量按计划编号分组，组间无需等待。");
-  if(v.buckets&&!waves)$("scheduleHint").textContent+="若只剩未预热的档位，在途数会暂时降低。";
+    (staged?"按各档阶段预热，先前阶段预热结束后可补位。":v.buckets?"每档首条预热结束后即可测量该档。":"前 "+fmt(v.concurrency)+" 条预热同一前缀，测量按计划编号分组，组间无需等待。");
+  if((v.buckets||staged)&&!waves)$("scheduleHint").textContent+="若只剩未预热的档位，在途数会暂时降低。";
   $("scheduleSummary").textContent=scheduleText(v)+" · "+fmt(v.concurrency)+" 并发";
   const tail=(n-warmup)%v.concurrency;
   if(valid&&byTotal)$("rounds").value=Math.ceil((n-warmup)/v.concurrency);
@@ -266,7 +314,7 @@ function update(e){
   $("shared").textContent="约 "+fmt(Math.round(v.input_tokens*v.ratio))+" tokens";
   $("inputTotal").textContent=fmt(n*v.input_tokens)+" tokens";
   $("limit").textContent=fmt(n*v.max_output_tokens)+" tokens";
-  if(v.buckets)estimateDistribution(v);
+  if(v.buckets||staged)estimateDistribution(v);
   $("band").textContent=fmt(v.ratio*100)+"% ± "+fmt(v.tolerance*100)+" pp";
 }
 async function busy(task){
@@ -343,9 +391,9 @@ $("preview").onclick=()=>busy(async()=>{
   preview=null;note("正在构建请求并逐条校验前缀…");
   preview=await post("preview",completeConfig());
   distributionVersion++;
-  if(preview.plan.buckets)renderDistribution(preview);
+  if(preview.plan.buckets||preview.plan.stages)renderDistribution(preview);
   else $("shared").textContent=preview.shared+" tokens";
-  note("校验通过 · "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+preview.history_calls+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
+  note("校验通过 · "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
 });
 $("export").onclick=()=>{
   const url=URL.createObjectURL(new Blob([preview.yaml],{type:"text/yaml"}));
@@ -497,7 +545,7 @@ function display(s){
   $("live").hidden=false;
   if(running)$("setup").hidden=true;
   $("liveTitle").textContent=running?"压测进行中":s.state==="failed"?"执行中断":"压测完成";
-  const sizes=s.distribution?"长短混合 · 输入 → 输出上限 "+s.distribution.map(b=>fmt(b.input_tokens)+" → "+fmt(b.max_output_tokens)+" ("+fmt(b.weight*100)+"%)").join(" / "):"输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens);
+  const sizes=s.distribution?(s.distribution[0].stage?"渐进输入":"长短混合")+" · 输入 → 输出上限 "+s.distribution.map(b=>(b.stage?b.stage+"% 阶段 ":"")+fmt(b.input_tokens)+" → "+fmt(b.max_output_tokens)+" ("+fmt(b.weight*100)+"%)").join(" / "):"输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens);
   $("liveModel").textContent=s.external?"只读跟踪 · "+s.job_id:s.model+" · 任务 "+s.job_id.slice(0,8)+" · "+sizes+(s.force_max?" · 强制输出":" · 允许提前结束");
   if(!s.external)$("liveModel").textContent+=" · "+scheduleText(s);
   $("livePhase").textContent=running?currentPhase(s):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");

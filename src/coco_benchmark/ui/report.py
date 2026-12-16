@@ -57,6 +57,9 @@ def _request(row, origin, thresholds):
         "kind": summary.output_granularity,
         "target": tags.get("target_tokens"),
         "group": tags.get("prefix_group"),
+        "stage": tags.get("stage"),
+        "history_calls": tags.get("history_calls"),
+        "text_row": tags.get("text_row"),
         "cache": summary.cached_input_tokens / summary.input_tokens
         if summary.input_tokens
         and summary.cached_input_tokens is not None

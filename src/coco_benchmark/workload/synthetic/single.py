@@ -16,7 +16,7 @@ from .quotas import unique_count
 
 
 def _fit_question(
-    question: str, target: int, tolerance: int, tokenizer: RequestTokenizer
+    question: str, target: int, tolerance: int, tokenizer: RequestTokenizer, *, ending: str = ""
 ) -> tuple[list[dict[str, str]], int]:
     """Fit a bounded amount of optional context, checking the complete rendered prompt."""
     filler = ["The", "archived", "logs", "provide", "background", "for", "this", "case."]
@@ -26,6 +26,8 @@ def _fit_question(
         parts, tail = divmod(n, len(words))
         context = " ".join(words * parts + words[:tail])
         messages[0]["content"] = f"{question}\n{context}" if context else question
+        if ending:
+            messages[0]["content"] += "\n" + ending
         return tokenizer.count_request(messages, ())
 
     base = measure(0, filler)

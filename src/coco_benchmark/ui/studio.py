@@ -157,10 +157,10 @@ class Studio:
                 "state": "running",
                 "model": exp.model,
                 "distribution": exp.plan.distribution()["distribution"]
-                if exp.plan.buckets
+                if exp.plan.grouped
                 else None,
-                "input_tokens": None if exp.plan.buckets else exp.plan.input_tokens,
-                "max_output_tokens": None if exp.plan.buckets else exp.plan.max_output_tokens,
+                "input_tokens": None if exp.plan.grouped else exp.plan.input_tokens,
+                "max_output_tokens": None if exp.plan.grouped else exp.plan.max_output_tokens,
                 "force_max": exp.plan.force_max,
             }
             try:

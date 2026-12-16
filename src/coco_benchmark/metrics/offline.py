@@ -108,15 +108,18 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
                 raise ValueError(f"requests.jsonl: invalid plan index or cap for {key}")
             if plan and (allowed.get(row["request_id"]) != idx or cap != plan.caps[idx]):
                 raise ValueError("requests.jsonl: inconsistent steady plan")
-            if plan and plan.buckets:
+            if plan and plan.grouped:
                 n = plan.lengths[idx]
                 tags = row["workload_tags"]
                 expected_tags = {
                     "target_tokens": str(n),
-                    "prefix_group": str(n),
+                    "prefix_group": plan.prefix_group(idx),
                     "wave": str(plan.group(idx)),
                     "lcp_tokens": str(plan.prefix(n)) if idx >= plan.warmup else "",
                 }
+                if plan.stages:
+                    maximum, stage = plan.assignments[idx]
+                    expected_tags.update(stage=str(stage), maximum=str(maximum))
                 if any(tags.get(k) != v for k, v in expected_tags.items()):
                     raise ValueError("requests.jsonl: inconsistent length bucket")
             caps[idx] = cap

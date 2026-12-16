@@ -159,6 +159,20 @@ def cli(args):
     load = raw.setdefault("load", {})
     if not isinstance(load, dict):
         raise TypeError("load must be a mapping")
+    if args.texts_file:
+        raw["texts"] = [
+            line for line in args.texts_file.read_text("utf-8-sig").splitlines() if line.strip()
+        ]
+    if args.stages is not None:
+        load["stages"] = [int(t) for t in args.stages.split(",")]
+    if args.auto_tools:
+        raw["context"] = {"auto": True}
+    elif args.tool_context:
+        raw["context"] = json.loads(args.tool_context.read_text("utf-8-sig"))
+    elif args.no_tools:
+        raw.pop("context", None)
+    if args.grow_tools is not None:
+        raw.setdefault("context", {})["grow"] = args.grow_tools
     if args.input_tokens is not None:
         load.pop("buckets", None)
         load["input_tokens"] = args.input_tokens

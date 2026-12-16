@@ -8,6 +8,7 @@ from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.workload.sources.jsonl import parse_request_spec
 from coco_benchmark.workload.tokenization import RequestTokenizer
 
+from .composition import expand_results, result_size, stage_history
 from .lengths import shared_context
 from .single import _fit_question
 
@@ -25,9 +26,9 @@ class PromptTokenizer:
 
 def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
     context = context or {}
-    history = context.get("history", [])
+    texts = context.get("texts", [])
     tools = context.get("tools", [])
-    tokenizer = PromptTokenizer(tokenizer, history, tools)
+    base = tokenizer
     specs = []
     prefixes = set()
     namespace = token_hex(6)
@@ -64,13 +65,26 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
 
     pooled = plan.schedule != "waves"
     groups = {}
-    for i, length in enumerate(plan.lengths):
-        lane = length if plan.buckets else (0 if pooled else i % plan.concurrency)
-        groups.setdefault(lane, []).append(i)
+    for i in range(plan.total):
+        groups.setdefault(plan.prefix_group(i), []).append(i)
+    result_sizes = {}
     for lane, indices in groups.items():
         length = plan.lengths[indices[0]]
         shared = plan.prefix(length)
-        context = shared_context(f"{namespace}-{lane}", shared, 0, tokenizer)
+        maximum, stage = plan.assignments[indices[0]]
+        history = stage_history(context, plan.steps.index(stage) + 1)
+        if context.get("grow") and context.get("auto"):
+            if maximum not in result_sizes:
+                result_sizes[maximum] = result_size(context, base, plan, maximum)
+            expand_results(history, result_sizes[maximum])
+        calls = sum(len(m.get("tool_calls", ())) for m in history)
+        tokenizer = PromptTokenizer(base, history, tools)
+        try:
+            prefix_text = shared_context(f"{namespace}-{lane}", shared, 0, tokenizer)
+        except ValueError as exc:
+            raise ValueError(
+                f"输入 {maximum} · {stage}% 阶段，前缀预算 {shared} tokens。请检查历史长度和词表。{exc}"
+            ) from exc
         prefix = None
         branches = set()
         needed = len(indices)
@@ -79,12 +93,28 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
             # Use a distinct first suffix token even relative to earlier measured requests.
             # Some templates merge spaces or split numbers. Reject collisions before sending.
             probe = tokenizer.token_ids(
-                [{"role": "user", "content": context + marker + " records"}], ()
+                [{"role": "user", "content": prefix_text + marker + " records"}], ()
             )
             if len(probe) <= shared or probe[shared] in branches:
                 continue
-            question = context + marker + " records were opened. How many were opened?"
-            messages, actual = _fit_question(question, length, 0, tokenizer)
+            index = indices[built]
+            row = (index - plan.warmup) % len(texts) if texts and index >= plan.warmup else None
+            question = prefix_text + marker
+            if row is None:
+                question += (
+                    " records?"
+                    if context.get("auto")
+                    else " records were opened. How many were opened?"
+                )
+            try:
+                messages, actual = _fit_question(
+                    question, length, 0, tokenizer, ending=texts[row] if row is not None else ""
+                )
+            except ValueError as exc:
+                source = f"文本第 {row + 1} 行" if row is not None else plan.request_id(index)
+                raise ValueError(
+                    f"{source} 无法放入 {length} tokens，前缀占 {shared}。{exc}"
+                ) from exc
             ids = tokenizer.token_ids(messages, ())
             head = tuple(ids[:shared])
             if not built:
@@ -99,20 +129,26 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
                 )
             branches.add(ids[shared])
             delta = actual - tokenizer.base.count_request(messages, ()) if tools or history else 0
-            index = indices[built]
             wave = plan.group(index)
             specs.append(
                 parse_request_spec(
                     {
                         "request_id": plan.request_id(index),
-                        "chain_id": f"length{length}"
-                        if plan.buckets
-                        else ("shared" if pooled else f"lane{lane:03d}"),
+                        "chain_id": f"length{lane}"
+                        if plan.grouped
+                        else ("shared" if pooled else f"lane{int(lane):03d}"),
                         "messages": history + messages,
                         "tools": tools,
                         "workload_tags": {
                             "prefix_group": str(lane),
                             "wave": str(wave),
+                            "history_calls": str(calls),
+                            **(
+                                {"stage": str(stage), "maximum": str(maximum)}
+                                if plan.stages
+                                else {}
+                            ),
+                            **({"text_row": str(row + 1)} if row is not None else {}),
                             "context_delta_tokens": str(delta),
                             "target_tokens": str(actual),
                             "lcp_tokens": str(shared) if wave else "",
