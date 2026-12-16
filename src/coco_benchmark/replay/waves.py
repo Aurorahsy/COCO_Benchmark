@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import ExitStack
 from heapq import heappop, heappush
+from itertools import accumulate
 from threading import Thread
 from time import perf_counter_ns
 
@@ -60,54 +61,56 @@ class Lane:
 
 
 class WaveScheduler:
-    def __init__(self, plan, limits, compile_one, factory, stopping=lambda: False):
+    def __init__(self, plan, limits, compile_one, factory, stopping=lambda: False, live=None):
+        self.live = live
+        self.ceiling = plan.concurrency
         self.stopping = stopping
         self.interrupt = asyncio.Event()
-        self.changed = asyncio.Event()
         self.plan, self.limits, self.compile_one, self.factory = plan, limits, compile_one, factory
 
-    def batches(self):
-        start = 0
-        while start < self.plan.total:
-            boundary = self.plan.warmup if start < self.plan.warmup else self.plan.total
-            end = min(start + self.plan.concurrency, boundary)
-            if self.stopping():
-                return
-            batch = [(i, self.compile_one(i)) for i in range(start, end)]
-            size = sum(len(req.encoded_body) for _, req in batch)
-            if size > min(self.limits.prepared_bytes, self.limits.in_flight_bytes):
-                raise ValueError("wave exceeds replay byte limit")
-            yield batch, size
-            start = end
+    @property
+    def target(self):
+        return self.live.target if self.live else self.plan.concurrency
 
     def preflight(self):
-        if self.plan.schedule == "waves":
-            self.peak = max((size for _, size in self.batches()), default=0)
-            return
-        # Completions can interleave arbitrarily. Bound any possible active set.
         self.initial = {}
         self.sizes = []
         self.prepared = 0
+        limit = min(self.limits.prepared_bytes, self.limits.in_flight_bytes)
         for index in range(self.plan.total):
             if self.stopping():
                 return
             request = self.compile_one(index)
             self.sizes.append(len(request.encoded_body))
-            if index < self.plan.concurrency:
+            if index < self.plan.concurrency and self.plan.schedule != "waves":
                 self.prepared += self.sizes[index]
-                if self.prepared > self.limits.prepared_bytes:
-                    raise ValueError("initial requests exceed replay byte limit")
                 self.initial[index] = request
-        if sum(sorted(self.sizes, reverse=True)[: self.plan.concurrency]) > min(
-            self.limits.prepared_bytes, self.limits.in_flight_bytes
-        ):
-            raise ValueError("concurrent requests exceed replay byte limit")
+        sizes = sorted(self.sizes, reverse=True)[:128]
+        self.ceiling = sum(total <= limit for total in accumulate(sizes))
+        if self.ceiling < self.plan.concurrency:
+            if self.plan.schedule != "waves":
+                raise ValueError("concurrent requests exceed replay byte limit")
+            # A fixed barrier can still be feasible even if arbitrary groups are not.
+            for begin, end in [(0, self.plan.warmup), (self.plan.warmup, self.plan.total)]:
+                for i in range(begin, end, self.plan.concurrency):
+                    if sum(self.sizes[i : min(i + self.plan.concurrency, end)]) > limit:
+                        raise ValueError("wave exceeds replay byte limit")
+            self.ceiling = self.plan.concurrency
+            self.fixed_width = True
+
+    async def grow(self, target):
+        if target <= len(self.lanes):
+            return
+        new = [
+            self.stack.enter_context(Lane(self.factory)) for _ in range(target - len(self.lanes))
+        ]
+        self.lanes.extend(new)
+        await asyncio.gather(*(lane.submit(lane.connect()) for lane in new))
 
     async def _watch(self, lanes):
         while not self.stopping():
             await asyncio.sleep(0.05)
         self.interrupt.set()
-        self.changed.set()
         # Cancel inside the owning loop and await dispatch to completion so the
         # final event reaches the telemetry queue before it is closed.
         for lane in lanes:
@@ -116,11 +119,10 @@ class WaveScheduler:
     async def _refill(self, lanes, send):
         # Only the owner loop mutates these queues. A slow warmup blocks its
         # own prefix, while other lengths can immediately refill free slots.
-        ready = list(range(self.plan.warmup if self.plan.grouped else self.plan.total))
+        ready = list(range(self.plan.warmup))
         waiting = {}
-        if self.plan.grouped:
-            for i in range(self.plan.warmup, self.plan.total):
-                waiting.setdefault(self.plan.assignments[i], []).append(i)
+        for i in range(self.plan.warmup, self.plan.total):
+            waiting.setdefault(self.plan.assignments[i], []).append(i)
 
         warmed = set()
         finished = set()
@@ -137,74 +139,86 @@ class WaveScheduler:
                     break
                 for i in waiting.pop(key, ()):
                     heappush(ready, i)
-            self.changed.set()
-
-        async def next_index():
-            while not self.stopping():
-                while ready:
-                    index = heappop(ready)
-                    parent = self.plan.parents.get(index)
-                    if parent is None or parent in finished:
-                        return index
-                    # Leave the slot available to independent sessions.
-                    dependent[parent] = index
-                if not waiting and not dependent:
-                    return None
-                self.changed.clear()
-                await self.changed.wait()
-            return None
 
         offsets = self.plan.arrivals_ms()
         origin = perf_counter_ns()
         active_bytes = peak_bytes = 0
-        prepared_bytes = peak_prepared = self.prepared
-
-        async def worker(lane):
-            nonlocal active_bytes, peak_bytes, prepared_bytes, peak_prepared
-            while (index := await next_index()) is not None:
-                eligible = (
-                    perf_counter_ns() if offsets is None else origin + offsets[index] * 1_000_000
-                )
-                request = self.initial.pop(index, None)
-                if request is None:
-                    request = self.compile_one(index)
-                    prepared_bytes += self.sizes[index]
-                    peak_prepared = max(peak_prepared, prepared_bytes)
-                size = len(request.encoded_body)
-                if size != self.sizes[index]:
-                    raise ValueError("encoded request size changed after preflight")
-                while (remaining := eligible - perf_counter_ns()) > 0:
+        peak_prepared = self.prepared
+        pending = {}
+        free = list(lanes)
+        try:
+            while pending or ready:
+                for future in list(pending):
+                    if not future.done():
+                        continue
+                    lane, index = pending.pop(future)
+                    future.result()
+                    free.append(lane)
+                    active_bytes -= self.sizes[index]
+                    if self.plan.parents:
+                        finished.add(index)
+                        if index in dependent:
+                            heappush(ready, dependent.pop(index))
+                    if waiting and index < self.plan.warmup:
+                        release(index)
+                if self.stopping():
+                    if pending:
+                        await asyncio.gather(*pending)
+                    break
+                # Change the admission limit only. Existing attempts drain on
+                # their original lanes, and unused lanes remain available.
+                target = self.target
+                if ready and target > len(lanes):
+                    before = len(lanes)
+                    await self.grow(target)
+                    free.extend(lanes[before:])
+                delay = 0.05
+                while ready and len(pending) < self.target and free and not self.stopping():
+                    index = ready[0]
+                    parent = self.plan.parents.get(index)
+                    if parent is not None and parent not in finished:
+                        dependent[parent] = heappop(ready)
+                        continue
+                    eligible = (
+                        perf_counter_ns()
+                        if offsets is None
+                        else origin + offsets[index] * 1_000_000
+                    )
+                    remaining = (eligible - perf_counter_ns()) / 1e9
+                    if remaining > 0:
+                        delay = min(delay, remaining)
+                        break
+                    heappop(ready)
+                    request = self.initial.pop(index, None)
+                    size = self.sizes[index]
+                    if request is None:
+                        request = self.compile_one(index)
+                        peak_prepared = max(peak_prepared, self.prepared + size)
+                    else:
+                        self.prepared -= size
+                    if size != len(request.encoded_body):
+                        raise ValueError("encoded request size changed after preflight")
+                    if self.stopping():
+                        break
+                    dispatch = Dispatch(eligible, perf_counter_ns(), len(self.initial), 0)
+                    active_bytes += size
+                    peak_bytes = max(peak_bytes, active_bytes)
+                    lane = free.pop()
+                    future = lane.submit(
+                        lane.dispatch(send, index, request, dispatch, self.stopping)
+                    )
+                    pending[future] = lane, index
+                    del request
+                if pending:
+                    await asyncio.wait(pending, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+                elif ready:
                     try:
-                        await asyncio.wait_for(self.interrupt.wait(), remaining / 1e9)
-                        return
+                        await asyncio.wait_for(self.interrupt.wait(), delay)
                     except TimeoutError:
                         pass
-                if self.stopping():
-                    return
-                dispatch = Dispatch(eligible, perf_counter_ns(), len(self.initial), 0)
-                prepared_bytes -= size
-                active_bytes += size
-                peak_bytes = max(peak_bytes, active_bytes)
-                try:
-                    await lane.submit(lane.dispatch(send, index, request, dispatch, self.stopping))
-                finally:
-                    active_bytes -= size
-                    del request
-                if self.plan.parents:
-                    finished.add(index)
-                    if index in dependent:
-                        heappush(ready, dependent.pop(index))
-                        self.changed.set()
-                if waiting and index < self.plan.warmup:
-                    release(index)
-
-        workers = [asyncio.create_task(worker(lane)) for lane in lanes]
-        try:
-            await asyncio.gather(*workers)
         finally:
-            for task in workers:
-                task.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
+            for future in pending:
+                future.cancel()
         return {
             "threads": len(lanes),
             "schedule": self.plan.schedule,
@@ -221,8 +235,9 @@ class WaveScheduler:
                 "peak_prepared_bytes": 0,
             }
         with ExitStack() as stack:
-            lanes = [stack.enter_context(Lane(self.factory)) for _ in range(self.plan.concurrency)]
-            await asyncio.gather(*(lane.submit(lane.connect()) for lane in lanes))
+            self.stack = stack
+            self.lanes = lanes = []
+            await self.grow(self.plan.concurrency)
             watcher = asyncio.create_task(self._watch(lanes))
             try:
                 if self.plan.schedule != "waves":
@@ -233,20 +248,36 @@ class WaveScheduler:
                 await asyncio.gather(watcher, return_exceptions=True)
 
     async def _waves(self, lanes, send):
-        waves = 0
-        for batch, _ in self.batches():
-            if self.stopping():
-                break
-            waves += 1
+        batches = []
+        start = peak = 0
+        while start < self.plan.total and not self.stopping():
+            width = self.target
+            end = min(
+                start + width, self.plan.warmup if start < self.plan.warmup else self.plan.total
+            )
+            # A child must never share a batch with its own parent.
+            for i in range(start, end):
+                if self.plan.parents.get(i, -1) >= start:
+                    end = i
+                    break
+            await self.grow(end - start)
+            batch = [self.compile_one(i) for i in range(start, end)]
+            peak = max(peak, sum(len(req.encoded_body) for req in batch))
             release = perf_counter_ns()
             pending = []
-            for depth, (lane, (i, req)) in enumerate(zip(lanes[: len(batch)], batch, strict=True)):
+            for depth, req in enumerate(batch):
+                lane = lanes[depth]
                 dispatch = Dispatch(release, perf_counter_ns(), len(batch) - depth - 1, 0)
-                pending.append(lane.submit(lane.dispatch(send, i, req, dispatch, self.stopping)))
+                pending.append(
+                    lane.submit(lane.dispatch(send, start + depth, req, dispatch, self.stopping))
+                )
             await asyncio.gather(*pending)
+            batches.append(end)
+            start = end
         return {
-            "threads": self.plan.concurrency,
-            "waves": waves,
-            "peak_in_flight_bytes": self.peak,
-            "peak_prepared_bytes": self.peak,
+            "threads": len(lanes),
+            "waves": len(batches),
+            "batch_ends": batches,
+            "peak_in_flight_bytes": peak,
+            "peak_prepared_bytes": peak,
         }

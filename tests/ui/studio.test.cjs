@@ -348,3 +348,46 @@ test("queued work cancels by id and server concurrency is labelled separately",a
   await get("queue").children[0].children[0].onclick();
   assert.deepEqual(calls,[["/cancel",{job_id:"second"}]]);
 });
+
+test("adaptive settings reuse starting concurrency and show the adjacent SLA boundary",async()=>{
+  const {ctx,get}=dashboard(),options=savedOptions();
+  ctx.fetch=async()=>({ok:true,json:async()=>options});
+  await ctx.loadOptions(true);
+  const raw=options.presets.silicon;
+  ctx.apply({...raw,load:{...raw.load,concurrency:16,total_requests:100},sla:{tpot_ms:20},search:{max_step:16,max_concurrency:64}});
+  const saved=JSON.parse(JSON.stringify(ctx.completeConfig()));
+  assert.deepEqual(saved.search,{max_step:16,max_concurrency:64});
+  assert.equal(saved.load.concurrency,16);
+  assert.equal(get("concurrencyLabel").textContent,"起始并发");
+  assert.equal(get("legacySearch").hidden,true);
+  assert.match(ctx.searchSummary({start:16,max_step:16,min_concurrency:1,max_concurrency:64}),/起始并发 16 · 最大步进 16/);
+  ctx.jobs({capacity:{status:"boundary",lowest_fail:32},best:{concurrency:31,confirmed_qps:21,confirmed_output_tps:234,confirmed_successful_qps:22,stable:true},
+    trials:[{concurrency:32,valid:true,decision:"fail",violations:{tpot_ms:21}}]});
+  assert.match(get("trials").textContent,/TPOT 21 ms/);
+  assert.match(get("capacity").textContent,/最大达标并发 31（32 并发超限）.*输出 TPS 234/);
+  ctx.apply(raw);
+  assert.equal(ctx.completeConfig().search,undefined);
+});
+
+test("live adjustment keeps edit-time job, trial and revision while monitoring continues",async()=>{
+  const {ctx,get}=dashboard(),calls=[];
+  get("tuning").close=()=>{};
+  const row={job_id:"first",state:"running",model:"test",trial:2,revision:1,adjustable:true,concurrency:16,min_target:1,max_target:64,
+    started:16,total:100,done:0,failed:0,elapsed:1,active:16,peak:16,schedule:"continuous",sla:{tpot_ms:20,min_goodput_ratio:.9}};
+  ctx.display(row);
+  get("adjustRun").onclick();
+  assert.equal(get("live_min_goodput_ratio").value,90);
+  get("live_concurrency").value="31";
+  get("live_tpot_ms").value="19";
+  ctx.display({...row,trial:3});
+  ctx.fetch=async(url,request)=>{calls.push([url,JSON.parse(request.body)]);return {ok:true,json:async()=>({error:"轮次已变化"})}};
+  await get("tuneForm").onsubmit({preventDefault(){}});
+  assert.equal(calls[0][0],"/adjust");
+  const body=calls[0][1];
+  assert.equal(body.trial,2);
+  assert.equal(body.revision,1);
+  assert.equal(body.concurrency,31);
+  assert.equal(body.sla.tpot_ms,19);
+  assert.equal(body.sla.min_goodput_ratio,.9);
+  assert.equal(get("tuningError").textContent,"轮次已变化");
+});

@@ -1,7 +1,15 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const slaKeys=["ttft_ms","tpot_ms","e2e_ms","inter_output_p99_ms","min_decode_tps","ttft_p90_ms","min_goodput_ratio"];
-let composing=false;
+let composing=false,legacyLevels=[];
+function searchSummary(budget){
+  if(!budget.max_step)return "并发 "+budget.levels.join(" → ");
+  return "起始并发 "+budget.start+" · 最大步进 "+budget.max_step+" · 搜索范围 "+budget.min_concurrency+"–"+budget.max_concurrency;
+}
+$("clearLegacy").onclick=()=>{
+  legacyLevels=[];
+  update();
+};
 const keys=["concurrency","input_tokens","max_output_tokens","ratio","tolerance"];
 const fmt=(x,n=2)=>Number.isFinite(x)?x.toLocaleString("zh-CN",{maximumFractionDigits:n}):"—";
 const scheduleNames={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"};
@@ -182,7 +190,7 @@ $("textFile").onchange=()=>busy(async()=>{
 $("matchRows").onclick=()=>{
   const rows=textRows().length;
   if(!rows){note("请先填写测量文本","error");return}
-  if($("search").value.trim()){
+  if($("maxStep").value!==""||legacyLevels.length){
     note("升压时各档预热数可能不同，请设置能覆盖全部测量文本的总条数。","error");
     return;
   }
@@ -193,7 +201,10 @@ $("matchRows").onclick=()=>{
 function apply(raw){
   const v=raw.load, tok=raw.tokenizer, previousEndpoint=currentEndpoint();
   for(const k of slaKeys)$(k).value=raw.sla?.[k]==null?"":raw.sla[k]*(k==="min_goodput_ratio"?100:1);
-  $("search").value=(raw.search||[]).join(",");
+  legacyLevels=Array.isArray(raw.search)?raw.search:[];
+  $("maxStep").value=raw.search?.max_step??"";
+  $("searchLimit").value=raw.search?.max_concurrency??"";
+  if(legacyLevels.length||raw.search?.max_step)$("searchPanel").open=true;
   $("cache_retries").value=raw.cache_retries??0;
   $("metricsEndpoint").value=raw.metrics?.endpoint||"";
   $("metricsModel").value=raw.metrics?.model||"";
@@ -223,7 +234,7 @@ function apply(raw){
   $("schedule").value=v.schedule||"continuous";
   $("rps").value=v.requests_per_second??1;
   $("seed").value=v.seed??42;
-  $("sizeMode").value=v.total_requests!=null||(!raw.search?.length&&$("schedule").value!=="waves")?"total":"rounds";
+  $("sizeMode").value=v.total_requests!=null||(!raw.search&&$("schedule").value!=="waves")?"total":"rounds";
   const warmup=warmupCount(v);
   $("total_requests").value=v.total_requests??warmup+v.concurrency*v.rounds;
   $("rounds").value=v.rounds??Math.ceil((v.total_requests-warmup)/v.concurrency);
@@ -270,7 +281,12 @@ function completeConfig(){
     cfg.sla[k]=$(k).valueAsNumber/(k==="min_goodput_ratio"?100:1);
   }
   for(const k of ["session_turns","think_ms","session_limit"])cfg.load[k]=$(k).valueAsNumber;
-  if($("search").value.trim())cfg.search=$("search").value.split(/[,，]/).map(Number);
+  if($("maxStep").value!==""){
+    cfg.search={max_step:$("maxStep").valueAsNumber};
+    if($("searchLimit").value!=="")cfg.search.max_concurrency=$("searchLimit").valueAsNumber;
+  }else if($("searchLimit").value!==""){
+    throw Error("请填写最大步进并发，或清空搜索并发上限");
+  }else if(legacyLevels.length)cfg.search=legacyLevels;
   if($("cache_retries").valueAsNumber)cfg.cache_retries=$("cache_retries").valueAsNumber;
   if($("metricsEndpoint").value.trim()){
     cfg.metrics={endpoint:$("metricsEndpoint").value.trim(),interval:$("metricsInterval").valueAsNumber};
@@ -310,7 +326,12 @@ function update(e){
   $("roundField").hidden=byTotal;$("totalField").hidden=!byTotal;
   updateBuckets();
   const v=config().load;
-  const first=Number($("search").value.split(/[,，]/)[0]);
+  const adaptive=$("maxStep").value!=="";
+  const first=!adaptive&&legacyLevels[0];
+  $("legacySearch").hidden=!first;
+  $("legacyLevels").textContent="沿用旧版并发列表 "+legacyLevels.join(" → ")+"。填写最大步进后改用自动搜索。";
+  $("searchHint").textContent="起始并发 "+fmt(v.concurrency)+"（在第 4 步修改）"+
+    (adaptive?" · 每次最多增加 "+fmt($("maxStep").valueAsNumber):" · 填写最大步进即可按 SLA 自动搜索");
   if(Number.isInteger(first)&&first>0)v.concurrency=first;
   const warmup=warmupCount(v);
   const n=byTotal?v.total_requests:warmup+v.concurrency*v.rounds;
@@ -327,7 +348,7 @@ function update(e){
   $("textCount").textContent=fmt(count)+" 行文本 · "+fmt(n-warmup)+" 条测量"+(count>n-warmup?" · 请增加条数":count&&count<n-warmup?" · 循环取用":"");
   $("contentSummary").textContent=(custom?fmt(count)+" 行文本":"合成问题")+(tools==="none"?"":tools==="auto"?" · 合成工具":" · 自定义工具")+(staged?" · "+v.stages.length+" 阶段":"");
   const waves=v.schedule==="waves",paced=["steady","poisson"].includes(v.schedule);
-  $("concurrencyLabel").textContent=paced?"并发上限":"目标并发";
+  $("concurrencyLabel").textContent=adaptive?"起始并发":paced?"并发上限":"目标并发";
   $("groupsOption").textContent=waves?"按测量轮数":"按测量组数";
   $("groupsLabel").textContent=waves?"测量轮数":"测量组数";
   $("rateField").hidden=!paced;
@@ -430,7 +451,7 @@ $("preview").onclick=()=>busy(async()=>{
     (limits.min_decode_tps!=null?" · 解码 ≥ "+limits.min_decode_tps+" TPS":"")+
     (limits.ttft_p90_ms!=null?" · TTFT P90 ≤ "+limits.ttft_p90_ms+" ms":"")+
     (limits.min_goodput_ratio!=null?" · 达标率 ≥ "+fmt(limits.min_goodput_ratio*100)+"%":"");
-  note("校验通过 · 最多 "+preview.budget.max_runs+" 轮 / "+preview.budget.max_requests+" 条 · 并发 "+preview.budget.levels.join(" → ")+"\n"+slaInfo+"\n首档基线 "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
+  note("校验通过 · 最多 "+preview.budget.max_runs+" 轮 / "+preview.budget.max_requests+" 条 · "+searchSummary(preview.budget)+"\n"+slaInfo+"\n首档基线 "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
 });
 $("export").onclick=()=>{
   const url=URL.createObjectURL(new Blob([preview.yaml],{type:"text/yaml"}));
@@ -556,7 +577,38 @@ function updateCharts(s){
   }
   if(!selection)for(const c of charts)c.svg.setAttribute("aria-valuenow",samples.length);
 }
-let stopPending=null, currentJob=null;
+let stopPending=null, currentJob=null, liveState=null, editing=null;
+$("adjustRun").onclick=()=>{
+  const s=liveState;
+  if(!s?.adjustable||s.stopping||s.job_id!==currentJob)return;
+  editing={job_id:s.job_id,trial:s.trial,revision:s.revision};
+  $("tuningTarget").textContent="任务 "+s.job_id.slice(0,8)+" · 第 "+s.trial+" 轮 · 可调并发 "+s.min_target+"–"+s.max_target;
+  $("tuningSearch").textContent=s.budget?.max_step?"本轮不参与最大并发判定。将在原请求预算内从新目标重新搜索，预算不足时保留已有结果。":s.budget?.max_runs>1?"手动调整后本轮结束即停止旧版分档或缓存校准。":"";
+  $("tuningError").textContent="";
+  const input=$("live_concurrency");
+  input.value=s.concurrency;input.min=s.min_target;input.max=s.max_target;
+  input.disabled=s.started>=s.total||s.min_target===s.max_target;
+  for(const k of slaKeys)$("live_"+k).value=s.sla[k]==null?"":s.sla[k]*(k==="min_goodput_ratio"?100:1);
+  $("tuning").showModal();
+};
+$("cancelTune").onclick=()=>$("tuning").close();
+$("tuneForm").onsubmit=async e=>{
+  e.preventDefault();
+  if(!editing||$("applyTune").disabled)return;
+  const sla={};
+  for(const k of slaKeys){
+    const field=$("live_"+k);
+    sla[k]=field.value===""?null:field.valueAsNumber/(k==="min_goodput_ratio"?100:1);
+  }
+  const body={...editing,sla,concurrency:$("live_concurrency").valueAsNumber};
+  $("applyTune").disabled=true;
+  try{
+    const ack=await post("adjust",body);
+    $("tuning").close();
+    $("adjustStatus").textContent="已应用 · 第 "+ack.trial+" 轮 · 目标并发 "+ack.concurrency;
+  }catch(err){$("tuningError").textContent=err.message}
+  finally{$("applyTune").disabled=false}
+};
 $("stopRun").onclick=async()=>{
   const job=currentJob;
   if(!running||!job||stopPending===job||$("stopRun").disabled)return;
@@ -600,14 +652,30 @@ function jobs(s){
   }));
   const m=s.server;
   $("serverStatus").textContent=m?"服务端运行 "+fmt(m.running)+" · 等待 "+fmt(m.waiting)+" · 峰值 "+fmt(m.peak)+" · 采样 "+m.samples+" · 缺失 "+m.missed:"";
-  const info=(s.trials||[]).map(t=>(t.confirmation?"复测":"测试")+" · "+t.concurrency+" 并发 · 前缀调整 "+fmt(t.prefix_offset*100)+" pp · 有效 QPS "+fmt(t.goodput_qps)+" · "+(t.valid?({pass:"达标",fail:"失败",unknown:"未知"}[t.decision]):"无效"));
-  if(s.best)info.push("复测通过 · "+s.best.concurrency+" 并发 · 有效 QPS "+fmt(s.best.confirmed_qps)+(s.best.stable?"":" · 稳定性证据不足"));
+  const labels={ttft_ms:"TTFT",tpot_ms:"TPOT",e2e_ms:"E2E",inter_output_p99_ms:"输出间隔 P99",ttft_p90_ms:"TTFT P90",min_decode_tps:"解码 TPS",min_goodput_ratio:"联合达标率"};
+  const info=(s.trials||[]).map(t=>{
+    const breaches=Object.entries(t.violations||{}).map(([k,v])=>labels[k]+" "+(k==="min_goodput_ratio"?fmt(v*100)+"%":fmt(v)+(k.endsWith("_ms")?" ms":"")));
+    const state=!t.valid?"无效":t.cache==="fail"?"缓存未达标":breaches.length?"SLA 超限 · "+breaches.join("、"):({pass:"达标",fail:"失败",unknown:"未知"}[t.decision]);
+    return (t.adjusted?"手动调整":t.confirmation?"复测":"测试")+" · "+t.concurrency+(t.adjusted&&t.final_concurrency!==t.concurrency?" → "+t.final_concurrency:"")+" 并发 · "+state+" · 有效 QPS "+fmt(t.goodput_qps)+" · 输出 TPS "+fmt(t.output_tps)+(t.prefix_offset?" · 前缀调整 "+fmt(t.prefix_offset*100)+" pp":"");
+  });
+  const c=s.capacity,b=s.best;
+  const messages={budget:"已到本次请求预算上限，尚未确认最大并发",inconclusive:"证据不足，未确认最大并发",unconfirmed:"复测未通过，未确认最大并发",stopped:"搜索已终止",no_pass:"搜索范围内没有达标并发"};
+  let summary=messages[c?.status]||"";
+  if(b){
+    const title=c?.status==="boundary"?"最大达标并发":c?.status==="ceiling"?"已到搜索上限 · 最高已验证并发":"复测通过 · 并发";
+    summary=title+" "+b.concurrency+(c?.lowest_fail?"（"+c.lowest_fail+" 并发超限）":"")+
+      " · 复测成功 QPS "+fmt(b.confirmed_successful_qps)+" · 输出 TPS "+fmt(b.confirmed_output_tps)+" · 有效 QPS "+fmt(b.confirmed_qps)+(b.stable?"":" · 稳定性证据不足");
+  }else if(s.state==="running"&&s.budget?.max_step)summary=searchSummary(s.budget);
+  $("capacity").textContent=summary;
   if(s.blocked)info.push("会话阻断 "+s.blocked+" 条，未发出");
   $("trials").textContent=info.join("\n");
 }
 function display(s){
   running=s.state==="running";
   currentJob=running&&!s.external?s.job_id:null;
+  liveState=s;
+  $("adjustRun").hidden=!currentJob||!s.adjustable||s.stopping;
+  $("adjustStatus").textContent=s.revision?"本轮已调整 "+s.revision+" 次 · 当前目标并发 "+s.concurrency+" · TTFT ≤ "+s.sla.ttft_ms+" ms · TPOT ≤ "+s.sla.tpot_ms+" ms":"";
   $("stopRun").hidden=!currentJob||(s.done===s.total&&!(s.budget?.max_runs>1));
   $("stopRun").disabled=!!s.stopping||stopPending===currentJob;
   $("live").hidden=false;
@@ -663,7 +731,7 @@ $("run").onclick=()=>busy(async()=>{
   if($("auth").value==="prompt"&&!$("key").value.trim())throw Error("请填写 API Key 或选择认证方式");
   const queued=running;
   const observation=$("metricsEndpoint").value.trim();
-  if(!confirm(scheduleText(preview.plan)+" · 并发 "+preview.budget.levels.join(" → ")+" · 向 "+preview.endpoint+" 最多发送 "+preview.budget.max_requests+" 条 "+preview.model+" 请求，可能产生费用。"+(observation?"同时访问指标地址 "+observation+"。":"")+(queued?"确认排队并自动执行？":"确认启动？")))return;
+  if(!confirm(scheduleText(preview.plan)+" · "+searchSummary(preview.budget)+" · 向 "+preview.endpoint+" 最多发送 "+preview.budget.max_requests+" 条 "+preview.model+" 请求，可能产生费用。"+(observation?"同时访问指标地址 "+observation+"。":"")+(queued?"确认排队并自动执行？":"确认启动？")))return;
   const payload={ticket:preview.ticket,key:$("key").value.trim(),queue:queued};
   preview=null;$("key").value="";
   try{await post("execute",payload)}

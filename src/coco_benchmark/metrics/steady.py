@@ -382,7 +382,14 @@ def _all(states):
 
 
 def evaluate_waves(
-    rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds, *, partial=False, blocked=None
+    rows: list[Observation],
+    plan: SteadyPlan,
+    slo: SlaThresholds,
+    *,
+    partial=False,
+    blocked=None,
+    adjustments=(),
+    batch_ends=None,
 ) -> dict:
     by_id = {r.summary.request_id: r for r in rows}
     blocked = blocked or {}
@@ -405,13 +412,51 @@ def evaluate_waves(
         or not by_id.keys() <= {plan.request_id(i) for i in range(plan.total)}
     ):
         raise ValueError("incomplete steady waves")
+    ceiling = plan.concurrency
+    prior_target = ceiling
+    previous_time = 0
+    previous_sla = None
+    for change in adjustments:
+        target = change["concurrency"]
+        if change["at_ns"] < previous_time or (
+            previous_sla is not None and previous_sla != change["previous_sla"]
+        ):
+            raise ValueError("inconsistent runtime adjustment sequence")
+        previous_time = change["at_ns"]
+        previous_sla = change["sla"]
+        SlaThresholds(**previous_sla)
+        if (
+            type(target) is not int
+            or not 1 <= target <= 128
+            or change["previous_concurrency"] != prior_target
+        ):
+            raise ValueError("invalid runtime concurrency")
+        ceiling = max(ceiling, target)
+        prior_target = target
+    if batch_ends is not None:
+        if not adjustments or plan.schedule != "waves":
+            raise ValueError("unexpected batch boundaries")
+        begin = last_end = 0
+        for end in batch_ends:
+            if not begin < end <= min(plan.total, begin + ceiling) or begin < plan.warmup < end:
+                raise ValueError("invalid runtime wave size")
+            group = [
+                by_id[plan.request_id(i)] for i in range(begin, end) if plan.request_id(i) in by_id
+            ]
+            if group:
+                if min(o.started for o in group) < last_end:
+                    raise ValueError("runtime wave barrier violated")
+                last_end = max(o.terminal for o in group)
+            begin = end
+        if not partial and begin != plan.total:
+            raise ValueError("missing runtime wave")
     waves = []
     previous = 0
     if rows and plan.schedule != "waves":
         spans = [(r.started, r.terminal) for r in rows]
         duration = max(r.terminal for r in rows) - min(r.started for r in rows)
         rates = in_flight(spans, max(1, duration), percentiles=False)
-        if rates["peak_in_flight"] > plan.concurrency:
+        if rates["peak_in_flight"] > ceiling:
             raise ValueError("steady concurrency exceeded")
         offsets = plan.arrivals_ms()
         if offsets is not None:
@@ -437,7 +482,7 @@ def evaluate_waves(
             continue
         if min(r.started for r in cohort) < previous:
             raise ValueError("request started before its warmup or wave barrier")
-        if plan.schedule == "waves":
+        if plan.schedule == "waves" and batch_ends is None:
             previous = max(r.terminal for r in cohort)
         elif i == 0:
             # Each length also checks its own first terminal in _bucket_results.

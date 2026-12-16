@@ -104,20 +104,29 @@ def aggregate_sla(items: list[RequestMetricSummary], slo: SlaThresholds) -> dict
     return result
 
 
+def request_checks(x: RequestMetricSummary, slo: SlaThresholds):
+    """One set of gates for classification and adaptive search explanations."""
+
+    def check(name, value, lower=False):
+        limit = getattr(slo, name)
+        if value is None:
+            return name, value, "unknown"
+        passed = value >= limit if lower else value <= limit
+        return name, value, "pass" if passed else "fail"
+
+    yield check("ttft_ms", x.ttft_ms)
+    yield check("e2e_ms", x.e2e_ms)
+    if x.output_tokens != 1:
+        yield check("tpot_ms", x.tpot_ms)
+    if x.inter_output_count:
+        yield check("inter_output_p99_ms", x.inter_output_p99_ms)
+    if slo.min_decode_tps is not None:
+        yield check("min_decode_tps", x.decode_tps, lower=True)
+
+
 def request_decision(x: RequestMetricSummary, slo: SlaThresholds) -> str:
     """Classify one request using the same rules for the viewer and joint goodput."""
     if not x.success:
         return "error"
-    checks = [(x.ttft_ms, slo.ttft_ms), (x.e2e_ms, slo.e2e_ms)]
-    if x.output_tokens != 1:
-        checks.append((x.tpot_ms, slo.tpot_ms))
-    if x.inter_output_count:
-        checks.append((x.inter_output_p99_ms, slo.inter_output_p99_ms))
-    if any(v is not None and v > limit for v, limit in checks):
-        return "fail"
-    if slo.min_decode_tps is not None:
-        if x.decode_tps is None:
-            return "unknown"
-        if x.decode_tps < slo.min_decode_tps:
-            return "fail"
-    return "unknown" if any(v is None for v, _ in checks) else "pass"
+    states = {state for _, _, state in request_checks(x, slo)}
+    return "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"

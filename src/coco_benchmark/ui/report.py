@@ -100,6 +100,35 @@ def report_data(path: Path) -> dict:
         trace["early_stop"] = {
             k: stop[k] for k in ("planned", "started", "completed", "cancelled", "not_started")
         }
+    changes = receipt["input_contract"]["replay"].get("adjustments", [])
+    if changes:
+        trace["adjustments"] = [
+            {
+                "elapsed_ms": (change["at_ns"] - origin) / 1e6,
+                "completed": change["completed"],
+                "previous_concurrency": change["previous_concurrency"],
+                "concurrency": change["concurrency"],
+                "sla_changes": {
+                    k: [change["previous_sla"][k], change["sla"][k]]
+                    for k in change["sla"]
+                    if change["previous_sla"][k] != change["sla"][k]
+                },
+            }
+            for change in changes
+        ]
+    if search := receipt["metadata"].get("adaptive_search"):
+        trace["adaptive_search"] = {
+            k: search.get(k)
+            for k in (
+                "trial",
+                "start",
+                "max_step",
+                "max_concurrency",
+                "highest_pass",
+                "lowest_fail",
+                "confirmation",
+            )
+        }
     if server := receipt["metadata"].get("server_concurrency"):
         trace["server"] = {
             k: server.get(k) for k in ("running", "waiting", "peak", "samples", "missed")

@@ -210,6 +210,18 @@ def test_spawn_queue_cancel_and_finish(tmp_path):
                 time.sleep(0.05)
             first = app.status()
             assert first["pid"] and first["pid"] != os.getpid() and first["started"]
+            edit = {
+                "job_id": one["job_id"],
+                "trial": first["trial"],
+                "revision": first["revision"],
+                "concurrency": 3,
+                "sla": {"tpot_ms": 20},
+            }
+            with pytest.raises(ValueError):
+                app.post("/adjust", {**edit, "job_id": two["job_id"]})
+            ack = app.post("/adjust", edit)
+            assert ack["revision"] == 1 and ack["concurrency"] == 3 and ack["sla"]["tpot_ms"] == 20
+            assert "error" in app.post("/adjust", edit)
             app.post("/stop", {"job_id": one["job_id"]})
             while time.monotonic() < deadline and app.status()["job_id"] == one["job_id"]:
                 time.sleep(0.05)
@@ -221,6 +233,8 @@ def test_spawn_queue_cancel_and_finish(tmp_path):
             assert state["job_id"] == two["job_id"] and not state["queue"]
             assert len(app.paths) == 2
             assert report_data(app.paths[0])["trace"]["early_stop"]["completed"] == 0
+            assert report_data(app.paths[0])["trace"]["adjustments"][0]["concurrency"] == 3
+            assert "adjustments" not in report_data(app.paths[1])["trace"]
             assert report_data(app.paths[1])["status"] == "verified"
         finally:
             wait.set()
@@ -340,3 +354,147 @@ def test_live_session_does_not_run_model_tools(tmp_path):
     result, view = local(tmp_path, raw, respond)
     assert result["session"]["reasons"] == {"parent_unavailable": 4}
     assert len(view["rows"]) == 4
+
+
+def test_adaptive_verified_trials_and_report(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search={"max_step": 2, "max_concurrency": 4})
+    result, view = local(tmp_path, raw, lambda _: reply())
+    assert result["capacity"]["status"] == "ceiling"
+    assert [r["concurrency"] for r in result["trials"]] == [2, 4, 4]
+    assert result["best"]["confirmed_output_tps"] == view["trace"]["throughput"]["output_tps"]
+    assert view["trace"]["adaptive_search"]["confirmation"]
+    assert view["trace"]["adaptive_search"]["highest_pass"] == 4
+    raw["sla"] = {"ttft_ms": 1e-7, "ttft_p90_ms": 1e-7}
+    failed, _ = local(tmp_path, raw, lambda _: reply())
+    assert failed["capacity"]["status"] == "no_pass"
+    assert failed["trials"][-1]["concurrency"] == 1
+    assert failed["trials"][-1]["violations"].keys() == {"ttft_ms", "ttft_p90_ms"}
+
+
+@pytest.mark.parametrize("schedule", ["continuous", "steady", "waves"])
+def test_adjust_active_slots_and_recheck_final_sla(tmp_path, schedule):
+    from threading import Event, Lock
+
+    from coco_benchmark.metrics.live import LiveMetrics
+
+    raw = presets()["smoke"]
+    raw["load"].update(schedule=schedule, rounds=6)
+    if schedule == "steady":
+        raw["load"]["requests_per_second"] = 1000
+    exp = prepare(raw, tmp_path)
+    live = LiveMetrics(exp.plan)
+    specs = build_waves(exp.plan, exp.tokenizer, exp.context)
+    lock = Lock()
+    held = Event()
+    targets = []
+    running = 0
+
+    def send(req):
+        nonlocal running
+        with lock:
+            running += 1
+            targets.append(running)
+            idx = len(targets)
+        if 3 <= idx <= 6:
+            assert held.wait(5)
+        with lock:
+            running -= 1
+        return reply()
+
+    async def drive():
+        run = asyncio.create_task(
+            execute(exp, specs, None, transport=httpx.MockTransport(send), live=live)
+        )
+
+        async def wait_for(n):
+            async with asyncio.timeout(5):
+                while len(targets) < n:
+                    await asyncio.sleep(0.005)
+
+        try:
+            await wait_for(4)
+            update = {"trial": 1, "revision": 0, "concurrency": 4}
+            with pytest.raises(ValueError):
+                live.adjust({**update, "concurrency": 129})
+            live.adjust(update)
+            if schedule == "waves":
+                held.set()
+            else:
+                await wait_for(6)
+                assert targets[5] == 4
+                with pytest.raises(ValueError):
+                    live.adjust(update)
+            live.adjust(
+                {"trial": 1, "revision": 1, "concurrency": 1, "sla": {"ttft_ms": 0.0000001}}
+            )
+        finally:
+            held.set()
+        return await run
+
+    result = asyncio.run(drive())
+    assert len(targets) == exp.plan.total
+    assert max(targets[6:]) == 1
+    assert result["sla"] == "fail"
+    trace = report_data(exp.output / result["run_id"])["trace"]
+    assert len(trace["adjustments"]) == 2
+    assert trace["adjustments"][1]["sla_changes"]["ttft_ms"] == [2000, 0.0000001]
+    assert trace["sla"]["goodput_requests"] == 0
+
+
+def test_adaptive_restarts_after_manual_edit(tmp_path):
+    import threading
+
+    from coco_benchmark.metrics.live import LiveMetrics
+
+    raw = presets()["smoke"]
+    raw.update(search={"max_step": 2, "max_concurrency": 4})
+    exp = prepare(raw, tmp_path)
+    specs = build_waves(exp.plan, exp.tokenizer, exp.context)
+    live = LiveMetrics(exp.plan)
+    calls = []
+    lock = threading.Lock()
+
+    def send(req):
+        with lock:
+            calls.append(1)
+            if len(calls) == 1:
+                live.adjust({"trial": 1, "revision": 0, "concurrency": 3, "sla": {"ttft_ms": 3000}})
+        return reply()
+
+    result = asyncio.run(execute(exp, specs, None, transport=httpx.MockTransport(send), live=live))
+    assert [t["concurrency"] for t in result["trials"]][:2] == [2, 3]
+    assert result["trials"][0]["adjusted"]
+    assert len(calls) <= exp.preview()["budget"]["max_requests"]
+    assert result["best"] is None and result["capacity"]["status"] == "budget"
+    assert (
+        report_data(exp.output / result["run_id"])["trace"]["sla"]["thresholds"]["ttft_ms"] == 3000
+    )
+
+
+def test_cli_controls_apply_only_changed_file(tmp_path):
+    from coco_benchmark.metrics.live import LiveMetrics
+    from coco_benchmark.steady import watch_controls
+
+    exp = prepare(presets()["smoke"], tmp_path)
+    live = LiveMetrics(exp.plan)
+    live.activate(exp.controls.sla, 8)
+    path = tmp_path / "control.yaml"
+    path.write_text("concurrency: 4\nsla: {tpot_ms: 20}")
+
+    async def read():
+        watcher = asyncio.create_task(watch_controls(live, path))
+        try:
+            async with asyncio.timeout(3):
+                while not live.changes:
+                    await asyncio.sleep(0.01)
+                path.write_text("concurrency: 1\nsla: {tpot_ms: null}")
+                while len(live.changes) < 2:
+                    await asyncio.sleep(0.01)
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+    asyncio.run(read())
+    assert live.changes[0]["concurrency"] == 4 and live.changes[0]["sla"]["tpot_ms"] == 20
+    assert live.target == 1 and live.limits["tpot_ms"] == 200

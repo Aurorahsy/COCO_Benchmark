@@ -84,26 +84,115 @@ def thresholds(value):
     return SlaThresholds(**limits)
 
 
+def at_concurrency(plan, n):
+    return replace(plan, concurrency=n, rounds=None if plan.total_requests else plan.rounds)
+
+
+@dataclass(frozen=True)
+class AdaptiveSearch:
+    start: int
+    max_step: int
+    minimum: int
+    maximum: int
+
+    def probe(self, passed=None, failed=None):
+        """Probe an integer strictly inside the known SLA bracket, or finish."""
+        if failed is None:
+            if passed is None:
+                return self.start
+            return min(passed + self.max_step, self.maximum) if passed < self.maximum else None
+        if passed is None:
+            if failed == self.minimum:
+                return None
+            # The start itself exceeded an SLA. Find a passing lower bound.
+            return failed - min(self.max_step, (failed - self.minimum + 1) // 2)
+        if failed - passed <= 1:
+            return None
+        return failed - (failed - passed) // 2
+
+    def bounds(self, plan, retries):
+        # Every possible sequence of decisions narrows to a distinct cut between
+        # integer concurrencies. Include the all-fail and all-pass paths.
+        max_runs = max_requests = 0
+        for cut in range(self.minimum - 1, self.maximum + 1):
+            passed = failed = None
+            runs = requests = 0
+            while (n := self.probe(passed, failed)) is not None:
+                runs += retries + 1
+                requests += self.total(plan, n) * (retries + 1)
+                if n <= cut:
+                    passed = n
+                else:
+                    failed = n
+            if passed is not None:
+                runs += 1
+                requests += self.total(plan, passed)
+            max_runs = max(max_runs, runs)
+            max_requests = max(max_requests, requests)
+        return {
+            "max_runs": max_runs,
+            "max_requests": max_requests,
+            "start": self.start,
+            "max_step": self.max_step,
+            "min_concurrency": self.minimum,
+            "max_concurrency": self.maximum,
+        }
+
+    @staticmethod
+    def total(plan, n):
+        return plan.total_requests or max(n, len(plan.cells)) + n * plan.rounds
+
+
+def adaptive_search(value, plan, text_count):
+    step = value.get("max_step")
+    ceiling = value.get("max_concurrency", 128)
+    if (
+        set(value) - {"max_step", "max_concurrency"}
+        or type(step) is not int
+        or not 1 <= step <= 128
+    ):
+        raise ValueError("search.max_step 必须是 1–128 的整数，可另设 max_concurrency")
+    if type(ceiling) is not int or not plan.concurrency <= ceiling <= 128:
+        raise ValueError("搜索上限须为不低于起始并发且不超过 128 的整数")
+
+    def boundary(direction, end):
+        # Do not skip an infeasible point and mistake it for an SLA violation.
+        n = plan.concurrency
+        while n != end:
+            try:
+                candidate = at_concurrency(plan, n + direction)
+            except ValueError:
+                break
+            if candidate.total - candidate.warmup < text_count:
+                break
+            n += direction
+        return n
+
+    minimum = boundary(-1, 1)
+    maximum = boundary(1, ceiling)
+    if "max_concurrency" in value and maximum < ceiling:
+        raise ValueError(f"当前负载只能连续搜索至并发 {maximum}，请调整总条数、数据量或上限")
+    return AdaptiveSearch(plan.concurrency, step, minimum, maximum)
+
+
 @dataclass(frozen=True)
 class Controls:
     sla: SlaThresholds
-    search: tuple
+    search: tuple | AdaptiveSearch
     retries: int
     endpoint: str | None
     interval: float
     metric_model: str | None
 
     def plans(self, plan):
-        if not self.search:
+        if not self.search or isinstance(self.search, AdaptiveSearch):
             return [plan]
-        return [
-            replace(plan, concurrency=n, rounds=None if plan.total_requests else plan.rounds)
-            for n in self.search
-        ]
+        return [at_concurrency(plan, n) for n in self.search]
 
     def bounds(self, plan):
+        if isinstance(self.search, AdaptiveSearch):
+            return self.search.bounds(plan, self.retries)
         plans = self.plans(plan)
-        # One confirmation at the highest observed passing goodput.
         runs = len(plans) * (self.retries + 1) + int(bool(self.search))
         maximum = sum(p.total for p in plans) * (self.retries + 1)
         return {
@@ -115,13 +204,17 @@ class Controls:
 
 def controls(raw, plan):
     search = raw.get("search", [])
-    if (
+    if isinstance(search, dict):
+        search = adaptive_search(search, plan, len(raw.get("texts") or []))
+    elif (
         not isinstance(search, list)
         or any(type(n) is not int or not 1 <= n <= 128 for n in search)
         or sorted(set(search)) != search
         or len(search) > 16
     ):
         raise ValueError("search 须为递增并发列表，最多 16 档，范围 1–128")
+    else:
+        search = tuple(search)
     retries = raw.get("cache_retries", 0)
     if type(retries) is not int or not 0 <= retries <= 5:
         raise ValueError("cache_retries 需为 0–5 的整数")
@@ -143,7 +236,7 @@ def controls(raw, plan):
         or (model is not None and not isinstance(model, str))
     ):
         raise ValueError("指标采样间隔需在 0.2–60 秒内，model 为文本")
-    cfg = Controls(thresholds(raw.get("sla")), tuple(search), retries, endpoint, interval, model)
+    cfg = Controls(thresholds(raw.get("sla")), search, retries, endpoint, interval, model)
     for p in cfg.plans(plan):
         if len(raw.get("texts") or []) > p.total - p.warmup:
             raise ValueError(f"并发 {p.concurrency} 档测量条数不足以覆盖文本")

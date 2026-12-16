@@ -287,8 +287,20 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             "counts"
         ] != dict(Counter(str(cap) for cap in plan.caps)):
             raise ValueError("inconsistent steady output budget")
+        runtime = {k: replay[k] for k in ("adjustments", "batch_ends") if k in replay}
+        if runtime or "adjustments" in run:
+            if runtime != {k: run[k] for k in ("adjustments", "batch_ends") if k in run}:
+                raise ValueError("runtime controls differ from run.json")
+            result_changes = runtime["adjustments"]
+            if not result_changes or result_changes[-1]["sla"] != contract["evaluation"]:
+                raise ValueError("invalid final SLA")
         sla["steady"] = evaluate_waves(
-            rows, plan, slo, partial=bool(stop), blocked=receipt["metadata"].get("blocked")
+            rows,
+            plan,
+            slo,
+            partial=bool(stop),
+            blocked=receipt["metadata"].get("blocked"),
+            **runtime,
         )
         sla["window_checks"]["steady"] = sla["steady"]["decision"]
     elif str(replay.get("mode")).startswith("threaded_") or "steady" in receipt["sla"]:

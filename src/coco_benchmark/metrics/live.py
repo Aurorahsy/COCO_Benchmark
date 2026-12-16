@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from dataclasses import asdict
 from threading import Lock
 from time import perf_counter_ns
 
@@ -12,6 +13,12 @@ from coco_benchmark.domain.response import ResponseEventType as Event
 
 class LiveMetrics:
     def __init__(self, plan):
+        self.adjustable = False
+        self.target = plan.concurrency
+        self.max_target = 128
+        self.min_target = 1
+        self.limits = {}
+        self.changes = []
         self.server = None
         self.trial = 1
         self.trials = []
@@ -32,6 +39,59 @@ class LiveMetrics:
                     setattr(self, name, value)
             self.trial = len(rows) + 1
             self.trials = list(rows)
+
+    def activate(self, sla, ceiling, minimum=1):
+        with self.lock:
+            self.limits = asdict(sla)
+            self.max_target = ceiling
+            self.min_target = minimum
+            self.adjustable = True
+
+    def adjust(self, payload):
+        from coco_benchmark.config.controls import thresholds
+
+        with self.lock:
+            if not self.adjustable or self.stopping() or self.done == self.plan.total:
+                raise ValueError("本轮已结束或暂时无法调整")
+            if (
+                type(payload.get("trial")) is not int
+                or type(payload.get("revision")) is not int
+                or payload["trial"] != self.trial
+                or payload["revision"] != len(self.changes)
+            ):
+                raise ValueError("轮次或参数已变化，请重新打开调整面板")
+            target = payload.get("concurrency", self.target)
+            if type(target) is not int or not self.min_target <= target <= self.max_target:
+                raise ValueError(f"当前允许并发 {self.min_target}–{self.max_target}")
+            if target != self.target and self.done + len(self.active) >= self.plan.total:
+                raise ValueError("请求已全部发出，只能调整 SLA")
+            patch = payload.get("sla", {})
+            if not isinstance(patch, dict):
+                raise TypeError("sla 须为字段表")
+            limits = asdict(thresholds({**self.limits, **patch}))
+            if target != self.target or limits != self.limits:
+                self.changes.append(
+                    {
+                        "at_ns": perf_counter_ns(),
+                        "completed": self.done,
+                        "previous_concurrency": self.target,
+                        "concurrency": target,
+                        "previous_sla": self.limits,
+                        "sla": limits,
+                    }
+                )
+                self.target, self.limits = target, limits
+            return {
+                "revision": len(self.changes),
+                "trial": self.trial,
+                "concurrency": self.target,
+                "sla": self.limits,
+            }
+
+    def freeze(self):
+        with self.lock:
+            self.adjustable = False
+            return list(self.changes)
 
     def request_stop(self):
         # Also called from the CLI signal handler. Never wait on the consumer lock.
@@ -120,7 +180,12 @@ class LiveMetrics:
                 "elapsed": elapsed,
                 "active": len(self.active),
                 "peak": self.peak,
-                "concurrency": self.plan.concurrency,
+                "concurrency": self.target,
+                "adjustable": self.adjustable,
+                "min_target": self.min_target,
+                "max_target": self.max_target,
+                "revision": len(self.changes),
+                "sla": self.limits,
                 "ttft_ms": self.ttft_sum / self.firsts if self.firsts else None,
                 "tpot_ms": self.tpot_sum / self.decodes if self.decodes else None,
                 "output_tps": self.output / elapsed if elapsed and self.usage else None,

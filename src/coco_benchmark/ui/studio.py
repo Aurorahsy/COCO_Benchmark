@@ -127,6 +127,7 @@ class Studio:
                     index=self.paths.index(path),
                     decision=result["decision"],
                     best=result.get("best"),
+                    capacity=result.get("capacity"),
                     blocked=result.get("session", {}).get("blocked", 0),
                 )
             else:
@@ -166,6 +167,21 @@ class Studio:
             return SteadyPlan.from_load(body).distribution()
         if route == "/status":
             return self.status()
+        if route == "/adjust":
+            with self.lock:
+                if (
+                    not self.job
+                    or self.job["state"] != "running"
+                    or body.get("job_id") != self.job["job_id"]
+                ):
+                    raise ValueError("任务已变更，请重新选择当前任务")
+                if set(body) - {"job_id", "trial", "revision", "concurrency", "sla"} or not (
+                    {"sla", "concurrency"} & body.keys()
+                ):
+                    raise ValueError("只允许调整 SLA 和并发")
+                if len(json.dumps(body)) > 8192:
+                    raise ValueError("调整内容过大")
+                return self.metrics.adjust(body)
         if route == "/stop":
             with self.lock:
                 if (

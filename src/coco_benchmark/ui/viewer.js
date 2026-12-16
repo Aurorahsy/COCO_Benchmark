@@ -89,6 +89,18 @@ function switchScope(useWindow){
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     if(stop)box.append(el("p",count?"下方指标与图表只统计已完成的请求（含预热），吞吐按开始至终止的时长计算。取消不计为失败，部分结果不能证明整轮达标。":"没有已完成的请求，无法判定性能。"));
+    if(view.adjustments){
+      box.append(el("p","本轮手动调整过，SLA 统一按最终阈值重算。吞吐覆盖全部已完成请求，本轮不用于确定最大并发。"));
+      for(const change of view.adjustments){
+        const diffs=Object.entries(change.sla_changes).map(([key,[from,to]])=>key+" "+(from??"未设")+" → "+(to??"未设"));
+        box.append(el("p",fmt(change.elapsed_ms/1000)+" s · 已完成 "+change.completed+" 条 · 并发 "+change.previous_concurrency+" → "+change.concurrency+(diffs.length?" · "+diffs.join(" · "):"")));
+      }
+    }
+    if(view.adaptive_search){
+      const a=view.adaptive_search;
+      const stage=a.confirmation?(a.lowest_fail!=null?"边界复测 · "+a.lowest_fail+" 并发超限":"搜索上限复测"):"搜索第 "+a.trial+" 轮";
+      box.append(el("p",stage+" · 本轮并发 "+t.concurrency+" · 起始 "+a.start+" · 最大步进 "+a.max_step+" · 搜索上限 "+a.max_concurrency+" · 成功 QPS "+fmt(view.throughput.successful_qps)+" · 输出 TPS "+fmt(view.throughput.output_tps)));
+    }
     if(steady.session)box.append(el("p","多轮会话 · 每链最多 "+steady.session.turns+" 轮 · 轮间等待 "+steady.session.think_ms+" ms · 实际续接 "+steady.session.continued+" · 阻断未发送 "+steady.session.blocked));
     if(view.server)box.append(el("p","服务端运行峰值 "+fmt(view.server.peak,0)+" · 有效采样 "+view.server.samples+" · 缺失 "+view.server.missed+" · 指标端点范围内的运行数，可能包含其他流量"));
     if(t.prefix_offset)box.append(el("p","本轮共享前缀调整 "+fmt(t.prefix_offset*100)+" 个百分点，缓存目标不变。"));

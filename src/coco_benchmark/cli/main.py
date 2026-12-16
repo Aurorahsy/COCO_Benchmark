@@ -103,8 +103,20 @@ def build_parser() -> argparse.ArgumentParser:
         "min-goodput-ratio",
     ):
         steady.add_argument("--" + field, type=float)
+    search = steady.add_mutually_exclusive_group()
+    search.add_argument(
+        "--max-step",
+        type=int,
+        help="adaptive SLA search starting at --concurrency, maximum increment",
+    )
+    search.add_argument("--search", metavar="1,2,4", help="legacy fixed concurrency levels")
     steady.add_argument(
-        "--search", metavar="1,2,4", help="ascending concurrency levels and one confirmation"
+        "--max-concurrency", type=int, help="optional adaptive search ceiling (up to 128)"
+    )
+    steady.add_argument(
+        "--control-file",
+        type=Path,
+        help="watch a local YAML file for live concurrency and SLA updates",
     )
     steady.add_argument("--cache-retries", type=int)
     steady.add_argument("--metrics-endpoint")

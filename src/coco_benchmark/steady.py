@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from statistics import median
 from uuid import uuid4
@@ -15,7 +15,7 @@ import httpx
 import yaml
 
 from coco_benchmark.config.connection import resolve_api_key
-from coco_benchmark.config.controls import cli_sla, dataset_config
+from coco_benchmark.config.controls import AdaptiveSearch, at_concurrency, cli_sla, dataset_config
 from coco_benchmark.config.profiles import (
     credential_catalog,
     get_key,
@@ -30,13 +30,15 @@ from coco_benchmark.domain.request import RequestProfile, SamplingIntent
 from coco_benchmark.engines.concurrency import observe
 from coco_benchmark.metrics.live import LiveMetrics
 from coco_benchmark.metrics.offline import inspect_run
+from coco_benchmark.metrics.sla import SlaThresholds, request_checks
+from coco_benchmark.metrics.summary import RequestMetricSummary
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
 from coco_benchmark.replay.sessions import Sessions
 from coco_benchmark.workload.synthetic.steady import build_waves
 
 
-async def _trial(exp: Experiment, specs, key, *, transport=None, live=None):
+async def _trial(exp: Experiment, specs, key, *, transport=None, live=None, search_info=None):
     @asynccontextmanager
     async def connect():
         async with httpx.AsyncClient(transport=transport, timeout=120, trust_env=False) as client:
@@ -65,6 +67,7 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None):
             sessions=Sessions(exp) if exp.plan.session_turns > 1 else None,
             run_metadata={
                 **extra,
+                **({"adaptive_search": search_info} if search_info else {}),
                 "tokenizer": exp.tokenizer.fingerprint,
                 "exact_api_url": exp.exact,
             },
@@ -78,14 +81,41 @@ async def _trial(exp: Experiment, specs, key, *, transport=None, live=None):
     result.update(
         **extra,
         goodput_qps=report["throughput"]["goodput_qps"],
+        successful_qps=report["throughput"]["successful_qps"],
         output_tps=report["throughput"]["output_tps"],
         healthy=report["client_self_check"]["healthy"],
         stable=report["stability"]["stable"],
         failed=report["request_counts"]["failed"],
     )
+    if live and live.changes:
+        result["adjustments"] = live.changes
+    if isinstance(exp.controls.search, AdaptiveSearch) and result["sla"] == "fail":
+        result["violations"] = _violations(path, exp, report["sla"])
     if "early_stop" in audit["report"]:
         result["early_stop"] = audit["report"]["early_stop"]
     return result
+
+
+def _violations(path, exp, sla):
+    """Show worst measured values so a single breach is visible next to the mean."""
+    limits = SlaThresholds(**sla["thresholds"])
+    failures = {}
+    with (path / "requests.jsonl").open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row["plan_index"] < exp.plan.warmup or not row["success"]:
+                continue
+            item = RequestMetricSummary(
+                **{f.name: row.get(f.name) for f in fields(RequestMetricSummary)}
+            )
+            for key, value, state in request_checks(item, limits):
+                if state == "fail":
+                    worst = min if key == "min_decode_tps" else max
+                    failures[key] = worst(value, failures.get(key, value))
+    for key, metric in (("ttft_p90_ms", "ttft_p90_ms"), ("min_goodput_ratio", "goodput_ratio")):
+        if sla["window_checks"].get(key) == "fail":
+            failures[key] = sla[metric]
+    return failures
 
 
 def _correct(plan, path):
@@ -121,11 +151,21 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
         return await _trial(exp, specs, key, transport=transport, live=live)
     live = live or LiveMetrics(exp.plan)
     rows = []
+    adaptive = opts.search if isinstance(opts.search, AdaptiveSearch) else None
     winner = None
     result = None
     search_id = uuid4().hex
+    lower = upper = None
+    budget = opts.bounds(exp.plan)
+    remaining = budget["max_requests"]
+    current_sla = opts.sla
+    exhausted = False
 
     async def run(plan, confirm=False):
+        nonlocal remaining, current_sla, exhausted
+        if len(rows) >= budget["max_runs"] or remaining < plan.total:
+            exhausted = True
+            return None
         if rows and live.stopping():
             return None
         if rows or plan != exp.plan:
@@ -142,7 +182,31 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
         if rows and live.stopping():
             return None
         live.next_trial(plan, rows)
-        outcome = await _trial(replace(exp, plan=plan), built, key, transport=transport, live=live)
+        info = None
+        if adaptive:
+            info = {
+                "series": search_id,
+                "trial": len(rows) + 1,
+                "start": adaptive.start,
+                "max_step": adaptive.max_step,
+                "max_concurrency": adaptive.maximum,
+                "min_concurrency": adaptive.minimum,
+                "highest_pass": lower,
+                "lowest_fail": upper,
+                "confirmation": confirm,
+            }
+        outcome = await _trial(
+            replace(exp, plan=plan, controls=replace(opts, sla=current_sla)),
+            built,
+            key,
+            transport=transport,
+            live=live,
+            search_info=info,
+        )
+        remaining -= plan.total
+        changes = outcome.get("adjustments", [])
+        if changes:
+            current_sla = SlaThresholds(**changes[-1]["sla"])
         valid = (
             not outcome.get("early_stop")
             and outcome["healthy"]
@@ -154,8 +218,14 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
                 "run_id": outcome["run_id"],
                 "concurrency": plan.concurrency,
                 "prefix_offset": plan.prefix_offset,
+                "adjusted": bool(changes),
+                "final_concurrency": changes[-1]["concurrency"] if changes else plan.concurrency,
                 "decision": outcome["decision"],
                 "valid": valid,
+                "sla": outcome["sla"],
+                "cache": outcome["cache"],
+                "violations": outcome.get("violations", {}),
+                "successful_qps": outcome.get("successful_qps"),
                 "stable": outcome["stable"],
                 "goodput_qps": outcome["goodput_qps"],
                 "output_tps": outcome["output_tps"],
@@ -165,16 +235,17 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
         live.trials = list(rows)
         return outcome
 
-    for plan in opts.plans(exp.plan):
+    async def measure(plan):
+        nonlocal result
         for attempt in range(opts.retries + 1):
             trial = await run(plan)
             if trial is None:
-                break
+                return None
             result = trial
-            row = rows[-1]
             if (
                 live.stopping()
-                or not row["valid"]
+                or not rows[-1]["valid"]
+                or trial.get("adjustments")
                 or trial["cache"] != "fail"
                 or attempt == opts.retries
             ):
@@ -183,29 +254,113 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
             if not adjusted:
                 break
             plan = adjusted
-        if trial is None or live.stopping() or not row["valid"] or row["decision"] != "pass":
-            break
-        if opts.search and (winner is None or row["goodput_qps"] > winner[0]["goodput_qps"]):
-            winner = (row, plan)
-    best = None
-    if winner and not live.stopping() and rows[-1]["valid"] and rows[-1]["decision"] != "unknown":
+        return plan
+
+    async def confirm_winner():
+        nonlocal result
         confirmation = await run(winner[1], True)
-        if confirmation:
-            result = confirmation
-            last = rows[-1]
-            if last["valid"] and last["decision"] == "pass":
-                best = {
-                    **winner[0],
-                    "confirmed_qps": last["goodput_qps"],
-                    "stable": winner[0]["stable"] and last["stable"],
-                }
-    result.update(trials=rows, best=best)
+        if confirmation is None:
+            return None
+        result = confirmation
+        last = rows[-1]
+        if (
+            last["valid"]
+            and last["decision"] == "pass"
+            and not last["adjusted"]
+            and not live.stopping()
+        ):
+            return {
+                **winner[0],
+                "confirmed_run_id": last["run_id"],
+                "confirmed_qps": last["goodput_qps"],
+                "confirmed_successful_qps": last["successful_qps"],
+                "confirmed_output_tps": last["output_tps"],
+                "stable": winner[0]["stable"] and last["stable"],
+            }
+        return None
+
+    capacity = best = None
+    if adaptive:
+        reason = "inconclusive"
+        while True:
+            n = adaptive.probe(lower, upper)
+            if n is None:
+                if winner is None:
+                    reason = "no_pass"
+                    break
+                best = await confirm_winner()
+                if best:
+                    reason = "ceiling" if upper is None else "boundary"
+                    break
+                if not rows[-1]["adjusted"] or exhausted:
+                    reason = "unconfirmed"
+                    break
+            else:
+                plan = await measure(at_concurrency(exp.plan, n))
+                if plan is None:
+                    break
+            if live.stopping() or not rows[-1]["valid"]:
+                break
+            if rows[-1]["adjusted"]:
+                # Never mix observations across manual interventions. Restart
+                # from the new target, within the originally confirmed budget.
+                adaptive = replace(adaptive, start=rows[-1]["final_concurrency"])
+                lower = upper = winner = None
+                continue
+            if result["cache"] != "pass" or result.get("forced_output", "pass") != "pass":
+                break
+            if result["decision"] == "pass":
+                lower = n
+                winner = (rows[-1], plan)
+            elif result["sla"] == "fail":
+                upper = n
+            else:
+                break
+        if live.stopping():
+            reason = "stopped"
+        elif exhausted:
+            reason = "budget"
+        capacity = {
+            "status": reason,
+            "highest_pass": lower,
+            "lowest_fail": upper,
+            "max_concurrency": adaptive.maximum,
+            "min_concurrency": adaptive.minimum,
+            "start": adaptive.start,
+            "max_step": adaptive.max_step,
+        }
+        result["capacity"] = capacity
+    else:
+        # Explicit lists remain readable for previously saved workloads.
+        for candidate in opts.plans(exp.plan):
+            plan = await measure(candidate)
+            if rows[-1]["adjusted"]:
+                winner = None
+                break
+            if (
+                plan is None
+                or live.stopping()
+                or not rows[-1]["valid"]
+                or rows[-1]["decision"] != "pass"
+            ):
+                break
+            if opts.search:
+                winner = (rows[-1], plan)
+        if (
+            winner
+            and not live.stopping()
+            and rows[-1]["valid"]
+            and rows[-1]["decision"] != "unknown"
+        ):
+            best = await confirm_winner()
+    result.update(trials=rows, best=best, series_id=search_id)
     if opts.search and not best and result["decision"] == "pass":
         result["decision"] = "unknown"
     summary = {
         "id": search_id,
         "trials": rows,
         "best": best,
+        "capacity": capacity,
         "target_ratio": exp.plan.ratio,
         "stopped": live.stopping(),
     }
@@ -215,17 +370,51 @@ async def execute(exp: Experiment, specs, key, *, transport=None, live=None):
     return result
 
 
-async def _run_progress(exp, specs, key):
+async def watch_controls(metrics, path):
+    last = None
+    while True:
+        await asyncio.sleep(0.25)
+        state = metrics.snapshot()
+        if not state["adjustable"] or state["stopping"]:
+            continue
+        try:
+            if not path.is_file():
+                last = None
+                continue
+            with path.open("rb") as f:
+                data = f.read(8193)
+            if data == last:
+                continue
+            last = data
+            if len(data) > 8192:
+                raise ValueError("文件过大")
+            edit = yaml.safe_load(data)
+            if not isinstance(edit, dict) or not edit or set(edit) - {"sla", "concurrency"}:
+                raise ValueError("只允许 concurrency 和 sla")
+            result = metrics.adjust(dict(edit, trial=state["trial"], revision=state["revision"]))
+            print(
+                f"运行参数已更新 · 第 {result['trial']} 轮 · 并发 {result['concurrency']} · SLA {result['sla']}",
+                file=sys.stderr,
+            )
+        except (OSError, ValueError, TypeError, yaml.YAMLError, OverflowError, RecursionError):
+            print("控制文件无效或轮次已切换，保留原参数。请检查后重新保存。", file=sys.stderr)
+
+
+async def _run_progress(exp, specs, key, control_file=None):
     metrics = LiveMetrics(exp.plan)
-    progress = asyncio.create_task(metrics.watch())
+    tasks = [asyncio.create_task(metrics.watch())]
+    if control_file:
+        print(f"运行中读取 {control_file} 的 concurrency 和 sla 更新。", file=sys.stderr)
+        tasks.append(asyncio.create_task(watch_controls(metrics, control_file)))
     previous = None
     if threading.current_thread() is threading.main_thread():
         previous = signal.signal(signal.SIGINT, lambda *_: metrics.request_stop())
     try:
         return await execute(exp, specs, key, live=metrics)
     finally:
-        progress.cancel()
-        await asyncio.gather(progress, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if previous is not None:
             signal.signal(signal.SIGINT, previous)
         metrics.print_progress()
@@ -311,6 +500,17 @@ def cli(args):
         raw["sla"] = limits
     if args.search:
         raw["search"] = [int(n) for n in args.search.split(",")]
+    if args.max_step is not None or args.max_concurrency is not None:
+        settings = raw.get("search")
+        if not isinstance(settings, dict):
+            if args.max_step is None:
+                raise ValueError("--max-concurrency requires --max-step or adaptive search in YAML")
+            settings = {}
+        if args.max_step is not None:
+            settings["max_step"] = args.max_step
+        if args.max_concurrency is not None:
+            settings["max_concurrency"] = args.max_concurrency
+        raw["search"] = settings
     if args.cache_retries is not None:
         raw["cache_retries"] = args.cache_retries
     for key in ("endpoint", "interval", "model"):
@@ -401,9 +601,32 @@ def cli(args):
         else resolve_api_key(**exp.auth)
     )
     print("压测期间按 Ctrl+C 可提前终止并生成部分报告。", file=sys.stderr)
-    result = asyncio.run(_run_progress(exp, specs, key))
+    result = asyncio.run(_run_progress(exp, specs, key, args.control_file))
     print(json.dumps(result, indent=2))
+    if capacity := result.get("capacity"):
+        if best := result["best"]:
+            label = (
+                "最大达标并发"
+                if capacity["status"] == "boundary"
+                else "已到搜索上限，最高已验证并发"
+            )
+
+            def metric(name):
+                value = best[name]
+                return "—" if value is None else f"{value:.2f}"
+
+            print(
+                f"{label} {best['concurrency']} · 复测成功 QPS {metric('confirmed_successful_qps')} "
+                f"· 输出 TPS {metric('confirmed_output_tps')} · 有效 QPS {metric('confirmed_qps')}"
+                + ("" if best["stable"] else " · 稳定性证据不足"),
+                file=sys.stderr,
+            )
+        else:
+            print(f"未确认最大达标并发 · {capacity['status']}", file=sys.stderr)
     print(exp.output / result["run_id"])
+    if result.get("capacity", {}).get("status") == "stopped" and not result.get("early_stop"):
+        print("已在轮次之间终止搜索，保留已完成的报告。", file=sys.stderr)
+        return 130
     if stop := result.get("early_stop"):
         print(
             f"已提前终止，部分报告已核验。完成 {stop['completed']}/{stop['planned']}，"

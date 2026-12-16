@@ -55,12 +55,19 @@ dialog .tools{justify-content:flex-end;margin-top:16px}
 #sampleTip{position:fixed;z-index:10;pointer-events:none;max-width:calc(100vw - 16px);padding:11px 14px;border-radius:10px;background:#172440;color:#fff;box-shadow:0 6px 20px #16264e30;font-size:13px;line-height:1.65}
 #sampleTip small{display:block;color:#c9d6f4;font-size:12px}
 #sampleValue{display:block;font-size:15px;margin:3px 0}
+#adjustRun{color:var(--blue);border-color:#bdc9fc}
+#tuning{width:min(580px,94%);border:none;border-radius:16px;box-shadow:0 18px 68px #12235440}
+#tuning::backdrop{background:#101d394d}
+#tuning .fields{margin:18px 0}
+#tuning .tools{margin-top:16px}
+#tuningError{color:#b42338}
 #stopRun{color:#b42338;border:1px solid #efbcc5;background:#fff;padding:8px 14px}
 #stopRun:hover:not(:disabled){background:#fff1f3}
 #stopRun:disabled{opacity:.65;cursor:wait}
 #reportLink{border-radius:7px;color:white;background:var(--blue);padding:8px 14px}
 #liveHint{margin-top:14px;display:block}
 #jobs .line{padding:9px 0;border-top:1px solid var(--border);margin-top:8px}
+#capacity:not(:empty){background:#eef2ff;border-radius:9px;margin:12px 0;padding:14px 16px;font-weight:600;color:#233e92;line-height:1.75}
 #trials,#serverStatus{white-space:pre-line;max-height:180px;overflow:auto;line-height:1.9}
 #serverStatus{color:var(--aqua);font-weight:600}
 #jobs button{color:var(--blue)}
@@ -90,7 +97,7 @@ main{padding-bottom:36px}
 <main class="frame">
 <p id="connecting" role="status">正在检查当前压测任务…</p>
 <section class="card" id="live" hidden>
-<div class="line"><div><h1 id="liveTitle">压测进行中</h1><small id="liveModel"></small></div><div class="tools"><span id="livePhase" role="status"></span><button id="stopRun" type="button" hidden>提前终止并生成报告</button><a id="reportLink" hidden>查看完整报告 →</a></div></div>
+<div class="line"><div><h1 id="liveTitle">压测进行中</h1><small id="liveModel"></small></div><div class="tools"><span id="livePhase" role="status"></span><button id="adjustRun" type="button" hidden>调整并发与 SLA</button><button id="stopRun" type="button" hidden>提前终止并生成报告</button><a id="reportLink" hidden>查看完整报告 →</a></div></div>
 <div id="track"><span id="fill"></span></div>
 <div class="line"><strong id="liveCount"></strong><span id="elapsed"></span></div>
 <div id="readings"></div>
@@ -99,8 +106,8 @@ main{padding-bottom:36px}
 <div id="sampleDetail"></div><small id="sampleProgress"></small>
 </div>
 <small>悬停或轻触曲线查看采样详情，使用左右方向键逐点查看。</small>
-<small id="liveHint"></small>
-<div id="serverStatus"></div><div id="trials"></div>
+<small id="liveHint"></small><small id="adjustStatus" role="status"></small>
+<div id="serverStatus"></div><div id="capacity" role="status"></div><div id="trials"></div>
 <div id="jobs"><div class="line"><strong id="queueTitle">任务队列</strong><button type="button" id="prepareNext">＋ 配置下一项</button></div>
 <div id="queue"></div><div id="recent"></div></div>
 </section>
@@ -194,10 +201,14 @@ main{padding-bottom:36px}
 <label>整轮 TTFT P90 上限（ms）<input id="ttft_p90_ms" type="number" step="any"></label>
 <label>整轮最低联合达标率（%）<input id="min_goodput_ratio" type="number" min="0" max="100" step="any"></label>
 </div></details>
-<details><summary>自动升压与缓存校准</summary><div class="fields">
-<label class="full">依次测试的并发数（留空只用上方并发）<input id="search" placeholder="1,2,4,8"></label>
+<details id="searchPanel"><summary>自动升压与缓存校准</summary><div class="fields">
+<small class="full" id="searchHint"></small>
+<div class="full" id="legacySearch" hidden><small id="legacyLevels"></small><button type="button" id="clearLegacy">取消旧版分档</button></div>
+<label>最大步进并发<input type="number" id="maxStep" min="1" max="128" placeholder="留空关闭自动升压"></label>
+<label>搜索并发上限（可选）<input type="number" id="searchLimit" min="1" max="128" placeholder="按负载确定，最高 128"></label>
+<small class="full">全部 SLA 达标才加压。任一项超限后折半回退，直到找到相邻的达标与超限并发，再复测最大达标并发。每次测试都会重新发送整轮请求。</small>
 <label class="full">每档额外校准次数上限<input type="number" id="cache_retries" min="0" max="5" value="0"></label>
-<small class="full">不达标时停止升压，复测已通过档中有效 QPS 最高的一档。校准按服务返回的缓存比例中位数调整下一轮前缀，达标标准不变。每次都会重新发送整轮请求。</small>
+<small class="full">缓存校准只调整下一轮的共享前缀。缓存仍未达标或证据不足时停止搜索。</small>
 </div></details>
 <details><summary>服务端并发观测</summary><div class="fields">
 <label class="full">Prometheus 指标地址<input id="metricsEndpoint" placeholder="http://127.0.0.1:8000/metrics"></label>
@@ -212,6 +223,22 @@ main{padding-bottom:36px}
 <button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>
 <div id="note" role="status"></div>
 </aside></div></div></main>
+<dialog id="tuning"><form id="tuneForm">
+<h2>调整并发与 SLA</h2><small id="tuningTarget"></small>
+<div class="fields">
+<label>目标并发<input type="number" id="live_concurrency" min="1" max="128" required></label>
+<label>TTFT 上限（ms）<input id="live_ttft_ms" type="number" step="any" placeholder="2000"></label>
+<label>TPOT 上限（ms）<input id="live_tpot_ms" type="number" step="any" placeholder="200"></label>
+<label>端到端上限（ms）<input id="live_e2e_ms" type="number" step="any" placeholder="30000"></label>
+<label>输出间隔 P99（ms）<input id="live_inter_output_p99_ms" type="number" step="any" placeholder="200"></label>
+<label>最低解码 TPS<input id="live_min_decode_tps" type="number" step="any"></label>
+<label>整轮 TTFT P90 上限（ms）<input id="live_ttft_p90_ms" type="number" step="any"></label>
+<label>整轮最低联合达标率（%）<input id="live_min_goodput_ratio" type="number" min="0" max="100" step="any"></label>
+</div>
+<small>只调整未发出的请求。降低并发会等待在途请求自然结束，同步轮次从下一批生效。SLA 留空恢复默认值，本轮已完成的请求也会按新阈值重算。</small>
+<small id="tuningSearch"></small><small id="tuningError" role="alert"></small>
+<div class="tools"><button id="cancelTune" type="button">取消</button><button id="applyTune" type="submit" class="primary">应用调整</button></div>
+</form></dialog>
 <dialog id="naming"><form method="dialog"><h2 id="dialogTitle"></h2>
 <div id="ownerRow" hidden><label for="saveOwner">密钥属主</label><input id="saveOwner" autocomplete="off" maxlength="48" list="ownerList" placeholder="输入或选择属主，例如张三"><datalist id="ownerList"></datalist></div>
 <label for="saveName" id="saveNameLabel">模板名称</label>

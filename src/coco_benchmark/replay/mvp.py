@@ -140,9 +140,16 @@ class MvpRunner:
             if self._steady.total != len(requests):
                 raise ValueError("request count does not match steady plan")
             scheduler = WaveScheduler(
-                self._steady, self._limits, compile_one, self._lane_factory, stopping
+                self._steady, self._limits, compile_one, self._lane_factory, stopping, self._live
             )
         scheduler.preflight()
+        if self._steady and self._live:
+            search = self._run_metadata.get("adaptive_search", {})
+            minimum = search.get("min_concurrency", 1)
+            ceiling = min(scheduler.ceiling, search.get("max_concurrency", 128))
+            if getattr(scheduler, "fixed_width", False):
+                minimum = self._steady.concurrency
+            self._live.activate(self._thresholds, ceiling, minimum)
         owner = asyncio.get_running_loop()
         spans: list[tuple[int, int]] = []
         dispatch_lags: list[float] = []
@@ -179,11 +186,9 @@ class MvpRunner:
                     ready = perf_counter_ns()
                     dispatch = replace(dispatch, eligible_ns=ready, acquired_ns=ready)
                 compiled = compile_one(index)
-                if (
-                    len(compiled.encoded_body)
-                    > min(self._limits.prepared_bytes, self._limits.in_flight_bytes)
-                    // self._steady.concurrency
-                ):
+                if len(compiled.encoded_body) > min(
+                    self._limits.prepared_bytes, self._limits.in_flight_bytes
+                ) // (self._live.max_target if self._live else self._steady.concurrency):
                     blocked[spec.request_id] = "request_size"
                     return perf_counter_ns()
             session_events = []
@@ -362,7 +367,15 @@ class MvpRunner:
                 on_prepared()
             started_at = datetime.now(UTC).isoformat()
             start_ns = perf_counter_ns()
-            scheduler_stats = await pipeline.run(scheduler.run(start_ns, execute_one))
+            try:
+                scheduler_stats = await pipeline.run(scheduler.run(start_ns, execute_one))
+            finally:
+                changes = self._live.freeze() if self._steady and self._live else []
+        if changes:
+            self._thresholds = SlaThresholds(**changes[-1]["sla"])
+        runtime = {"adjustments": changes} if changes else {}
+        if self._steady and self._steady.schedule == "waves" and changes:
+            runtime["batch_ends"] = scheduler_stats.get("batch_ends", [])
         early_stop = None
         if stopping() and completed < len(requests):
             started = completed + cancelled
@@ -402,6 +415,7 @@ class MvpRunner:
                 self._thresholds,
                 partial=bool(early_stop),
                 blocked=blocked,
+                **runtime,
             )
             sla["window_checks"]["steady"] = sla["steady"]["decision"]
         throughput = aggregate_throughput(
@@ -419,6 +433,7 @@ class MvpRunner:
         )
         run_record = {
             **to_primitive(result),
+            **runtime,
             **({"early_stop": early_stop} if early_stop else {}),
             "target": {
                 "endpoint": self._target.endpoint,
@@ -484,6 +499,7 @@ class MvpRunner:
                     else "open_loop_trace",
                     **({"steady": self._steady.settings()} if self._steady else {}),
                     **to_primitive(self._limits),
+                    **runtime,
                     "wait_for_parent": self._wait_for_parent,
                     "capture": to_primitive(self._capture),
                     "output_budget": {
