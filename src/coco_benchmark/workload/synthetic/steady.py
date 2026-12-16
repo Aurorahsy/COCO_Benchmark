@@ -134,7 +134,9 @@ def build_waves(plan: SteadyPlan, tokenizer: RequestTokenizer, context=None):
                 parse_request_spec(
                     {
                         "request_id": plan.request_id(index),
-                        "chain_id": f"length{lane}"
+                        "chain_id": plan.request_id(index)
+                        if plan.session_turns > 1
+                        else f"length{lane}"
                         if plan.grouped
                         else ("shared" if pooled else f"lane{int(lane):03d}"),
                         "messages": history + messages,

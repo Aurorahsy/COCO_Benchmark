@@ -60,6 +60,13 @@ dialog .tools{justify-content:flex-end;margin-top:16px}
 #stopRun:disabled{opacity:.65;cursor:wait}
 #reportLink{border-radius:7px;color:white;background:var(--blue);padding:8px 14px}
 #liveHint{margin-top:14px;display:block}
+#jobs .line{padding:9px 0;border-top:1px solid var(--border);margin-top:8px}
+#trials,#serverStatus{white-space:pre-line;max-height:180px;overflow:auto;line-height:1.9}
+#serverStatus{color:var(--aqua);font-weight:600}
+#jobs button{color:var(--blue)}
+#advanced summary{cursor:pointer;color:var(--blue);font-weight:600}
+#advanced details{border-top:1px solid var(--border);padding:12px 0}
+#advanced .fields{margin-top:14px}
 #form small{overflow-wrap:anywhere}
 @media(max-width:590px){#readings{grid-template-columns:1fr 1fr}.reading{padding:10px}.templateBar select{flex-basis:100%}}
 aside{position:sticky;top:20px}
@@ -93,6 +100,9 @@ main{padding-bottom:36px}
 </div>
 <small>悬停或轻触曲线查看采样详情，使用左右方向键逐点查看。</small>
 <small id="liveHint"></small>
+<div id="serverStatus"></div><div id="trials"></div>
+<div id="jobs"><div class="line"><strong id="queueTitle">任务队列</strong><button type="button" id="prepareNext">＋ 配置下一项</button></div>
+<div id="queue"></div><div id="recent"></div></div>
 </section>
 <div id="setup" hidden><div class="line intro"><div><h1>新建稳态压测</h1><div id="meta">按请求校验 KV Cache 命中率和延迟，实时跟踪在途并发。</div></div>
 </div>
@@ -124,7 +134,9 @@ main{padding-bottom:36px}
 <label>工具调用<select id="toolMode"><option value="none">不带工具</option><option value="auto">自动生成调用与返回</option><option value="json">手写工具与历史 JSON</option></select></label>
 <div id="textsPanel" class="full" hidden>
 <label>测量文本列表<textarea id="texts" rows="5" placeholder="总结以上记录。&#10;列出关键时间点。"></textarea></label>
-<div class="line"><button id="readTexts" type="button">导入 TXT</button><input id="textFile" type="file" accept=".txt,text/plain" hidden><button type="button" id="matchRows">每行测量一次</button></div>
+<label>数据列或字段路径（按顺序用逗号分隔）<input id="dataFields" value="text" placeholder="question, messages.0.content"></label>
+<small>CSV、JSON 数组、JSONL 使用上方字段。TXT 直接按行读取。只导入需要的输入字段，勿选择参考答案或密钥。</small>
+<div class="line"><button id="readTexts" type="button">导入数据文件</button><input id="textFile" type="file" accept=".txt,.csv,.json,.jsonl" hidden><button type="button" id="matchRows">每行测量一次</button></div>
 <small id="textCount"></small>
 <small>预热使用合成问题。测量按顺序循环取行，保留原文作为末尾问题，添加共享前缀与填充文本以满足长度。</small>
 </div>
@@ -164,9 +176,37 @@ main{padding-bottom:36px}
 <label>命中率目标（%）<input type="number" id="ratio" min="0" max="99.99" step="0.01"></label>
 <label>容差（百分点）<input type="number" id="tolerance" min="0" max="99.99" step="0.01"></label>
 <small class="full">每条测量请求都要达到缓存目标和延迟要求。预热计入请求总数和吞吐。</small>
-</div></section></div>
-<aside class="card"><h2>运行计划</h2><div class="hero">预计请求总数<strong id="total">—</strong><small id="mix"></small></div>
-<dl><dt>请求内容</dt><dd id="contentSummary"></dd><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>总输入</dt><dd id="inputTotal"></dd><dt>全部输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
+</div></section>
+<section class="card" id="advanced"><h2><b class="step">5</b>会话、SLA 与观测</h2>
+<details><summary>多轮文本会话</summary><div class="fields">
+<label>每个会话最多几轮<input id="session_turns" type="number" min="1" max="100" value="1"></label>
+<label>轮间思考时间（ms）<input id="think_ms" type="number" min="0" value="0"></label>
+<label class="full">单次会话输入上限（tokens）<input id="session_limit" type="number" min="1" max="131072" value="131072"></label>
+<small class="full">设为 1 时使用独立请求。多轮模式会把上轮真实文本回复发回同一推理服务，请关闭分阶段追加模拟工具历史。实际输入会增长，预览长度仅作基线。工具调用、空回复、父轮失败或超限会阻断后续轮次。</small>
+</div></details>
+<details><summary>SLA 阈值（可留空）</summary><div class="fields">
+<small class="full">留空沿用默认值。最后三项默认不启用。整轮判定包含预热，缓存目标逐条检查测量请求。</small>
+<label>TTFT 上限（ms）<input id="ttft_ms" type="number" step="any" placeholder="2000"></label>
+<label>TPOT 上限（ms）<input id="tpot_ms" type="number" step="any" placeholder="200"></label>
+<label>端到端上限（ms）<input id="e2e_ms" type="number" step="any" placeholder="30000"></label>
+<label>输出间隔 P99（ms）<input id="inter_output_p99_ms" type="number" step="any" placeholder="200"></label>
+<label>最低解码 TPS<input id="min_decode_tps" type="number" step="any"></label>
+<label>整轮 TTFT P90 上限（ms）<input id="ttft_p90_ms" type="number" step="any"></label>
+<label>整轮最低联合达标率（%）<input id="min_goodput_ratio" type="number" min="0" max="100" step="any"></label>
+</div></details>
+<details><summary>自动升压与缓存校准</summary><div class="fields">
+<label class="full">依次测试的并发数（留空只用上方并发）<input id="search" placeholder="1,2,4,8"></label>
+<label class="full">每档额外校准次数上限<input type="number" id="cache_retries" min="0" max="5" value="0"></label>
+<small class="full">不达标时停止升压，复测已通过档中有效 QPS 最高的一档。校准按服务返回的缓存比例中位数调整下一轮前缀，达标标准不变。每次都会重新发送整轮请求。</small>
+</div></details>
+<details><summary>服务端并发观测</summary><div class="fields">
+<label class="full">Prometheus 指标地址<input id="metricsEndpoint" placeholder="http://127.0.0.1:8000/metrics"></label>
+<label>采样间隔（秒）<input id="metricsInterval" type="number" min="0.2" max="60" step="any" value="1"></label>
+<label>模型标签（可选）<input id="metricsModel" placeholder="model_name 或 model 的值"></label>
+<small class="full">只在执行时单独访问指标端点，不附带推理密钥。未指定标签时合计该端点所有同类序列，可能包含其他流量。</small>
+</div></details></section></div>
+<aside class="card"><h2>运行计划</h2><div class="hero">单轮预计请求数<strong id="total">—</strong><small id="mix"></small></div>
+<dl><dt>请求内容</dt><dd id="contentSummary"></dd><dt>请求调度</dt><dd id="scheduleSummary"></dd><dt>共享前缀</dt><dd id="shared"></dd><dt>单轮输入基线</dt><dd id="inputTotal"></dd><dt>单轮输出上限</dt><dd id="limit"></dd><dt>单请求目标</dt><dd id="band"></dd></dl>
 <div id="bucketSummary" role="status" hidden></div>
 <small>预览仅构建负载，远程词表可能需要下载。启动后会调用推理 API，可能产生费用。</small>
 <button id="preview" class="primary">校验并预览</button><button id="export" hidden>下载 CLI 配置单</button><button id="run" disabled>开始压测</button>

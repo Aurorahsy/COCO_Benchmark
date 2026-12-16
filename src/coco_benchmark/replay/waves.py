@@ -123,6 +123,8 @@ class WaveScheduler:
                 waiting.setdefault(self.plan.assignments[i], []).append(i)
 
         warmed = set()
+        finished = set()
+        dependent = {}
 
         def release(index):
             # Keep stages ordered within a target, even when its later
@@ -139,9 +141,14 @@ class WaveScheduler:
 
         async def next_index():
             while not self.stopping():
-                if ready:
-                    return heappop(ready)
-                if not waiting:
+                while ready:
+                    index = heappop(ready)
+                    parent = self.plan.parents.get(index)
+                    if parent is None or parent in finished:
+                        return index
+                    # Leave the slot available to independent sessions.
+                    dependent[parent] = index
+                if not waiting and not dependent:
                     return None
                 self.changed.clear()
                 await self.changed.wait()
@@ -183,6 +190,11 @@ class WaveScheduler:
                 finally:
                     active_bytes -= size
                     del request
+                if self.plan.parents:
+                    finished.add(index)
+                    if index in dependent:
+                        heappush(ready, dependent.pop(index))
+                        self.changed.set()
                 if waiting and index < self.plan.warmup:
                     release(index)
 

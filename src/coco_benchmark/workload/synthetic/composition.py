@@ -50,6 +50,8 @@ def composition(raw, plan):
     except (KeyError, AttributeError, TypeError) as exc:
         raise ValueError("请检查工具定义、调用参数和返回消息") from exc
     if ctx.get("grow"):
+        if plan.session_turns > 1:
+            raise ValueError("连续会话使用真实回复，请关闭分阶段追加模拟工具历史")
         if not plan.stages:
             raise ValueError("工具历史逐阶段追加需要启用输入渐进增长")
         if not any(m.get("tool_calls") for m in history):

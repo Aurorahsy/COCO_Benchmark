@@ -8,7 +8,7 @@ from functools import cached_property
 
 from coco_benchmark.domain.budgets import quotas, weighted_tokens
 
-from .sla import SlaThresholds, percentile, request_decision
+from .sla import SlaThresholds, aggregate_sla, percentile, request_decision
 from .throughput import in_flight
 from .window import Observation
 
@@ -46,12 +46,18 @@ class SteadyPlan:
     seed: int = 42
     buckets: tuple[LengthBucket, ...] | None = None
     stages: tuple[int, ...] | None = None
+    session_turns: int = 1
+    think_ms: int = 0
+    session_limit: int = 131072
+    prefix_offset: float = 0.0
 
     @classmethod
     def from_load(cls, load):
         """Reject ambiguous user settings. Internal receipts include resolved defaults."""
         if not isinstance(load, dict):
             raise TypeError("load must be a mapping")
+        if "prefix_offset" in load:
+            raise ValueError("prefix_offset 仅供内部校准使用")
         if "buckets" in load:
             if "input_tokens" in load or load["buckets"] is None:
                 raise ValueError("请在定长输入和长短混合之间选择一种")
@@ -65,6 +71,18 @@ class SteadyPlan:
         return cls(**load)
 
     def __post_init__(self):
+        for key, minimum, limit in [
+            ("session_turns", 1, 100),
+            ("think_ms", 0, 3600000),
+            ("session_limit", 1, 131072),
+        ]:
+            v = getattr(self, key)
+            if type(v) is not int or not minimum <= v <= limit:
+                raise ValueError(f"{key} 必须为 {minimum}–{limit} 的整数")
+        if self.think_ms and self.session_turns == 1:
+            raise ValueError("多轮会话才能设置思考时间")
+        if type(self.prefix_offset) not in (float, int) or not -0.25 <= self.prefix_offset <= 0.25:
+            raise ValueError("invalid prefix offset")
         if self.schedule not in ("continuous", "waves", "steady", "poisson"):
             raise ValueError("请选择持续并发、同步轮次、等间隔或泊松到达")
         if type(self.seed) is not int or not 0 <= self.seed <= 2**32 - 1:
@@ -141,7 +159,7 @@ class SteadyPlan:
             shared = self.prefix(length)
             if not 0 < shared < length:
                 raise ValueError("ratio must leave a shared prefix and a private suffix")
-            if not self.matches(shared, length):
+            if not self.prefix_offset and not self.matches(shared, length):
                 raise ValueError("target ratio is unreachable at this length and tolerance")
         if self.grouped:
             try:
@@ -150,12 +168,24 @@ class SteadyPlan:
                 raise ValueError("各档占比之和必须等于 100%") from None
             if min(counts.values()) < len(self.steps):
                 raise ValueError("部分档位或阶段分配不到测量请求，请增加总条数或调整占比")
+        if self.session_turns > 1 and max(self.lengths) > self.session_limit:
+            raise ValueError("会话上限小于计划输入长度")
+        if self.session_turns > 1 and not self.parents:
+            raise ValueError("测量条数不足以形成多轮会话，请增加总条数")
         if sum(self.lengths) > 16_777_216:
             raise ValueError("plan exceeds 16M input tokens or 20000 requests")
 
     def settings(self):
         """Omit inactive fixed-length defaults from previews, exports and receipts."""
         settings = asdict(self)
+        for key, default in {
+            "session_turns": 1,
+            "think_ms": 0,
+            "session_limit": 131072,
+            "prefix_offset": 0.0,
+        }.items():
+            if settings[key] == default:
+                settings.pop(key)
         if self.stages:
             settings["stages"] = list(self.stages)
         else:
@@ -226,6 +256,23 @@ class SteadyPlan:
             measured.extend(stage)
         return tuple(warm + measured)
 
+    @cached_property
+    def parents(self):
+        """Interleave independent chains per final length, never link warmups."""
+        parents = {}
+        if self.session_turns > 1:
+            groups = {}
+            for i in range(self.warmup, self.total):
+                groups.setdefault(self.assignments[i][0], []).append(i)
+            for group in groups.values():
+                width = self.concurrency
+                if self.schedule != "waves":
+                    width = min(width, (len(group) + self.session_turns - 1) // self.session_turns)
+                for j, index in enumerate(group):
+                    if (j // width) % self.session_turns:
+                        parents[index] = group[j - width]
+        return parents
+
     def prefix_group(self, index):
         n, t = self.assignments[index]
         if self.stages:
@@ -245,7 +292,7 @@ class SteadyPlan:
         return tuple(limits.get(n) or self.max_output_tokens for n, _ in self.assignments)
 
     def prefix(self, length):
-        return round(length * Fraction(str(self.ratio)))
+        return round(length * (Fraction(str(self.ratio)) + Fraction(str(self.prefix_offset))))
 
     def distribution(self):
         warm = Counter(self.assignments[: self.warmup])
@@ -335,12 +382,26 @@ def _all(states):
 
 
 def evaluate_waves(
-    rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds, *, partial=False
+    rows: list[Observation], plan: SteadyPlan, slo: SlaThresholds, *, partial=False, blocked=None
 ) -> dict:
     by_id = {r.summary.request_id: r for r in rows}
+    blocked = blocked or {}
+    if set(blocked) & by_id.keys() or not set(blocked) <= {
+        plan.request_id(i) for i in plan.parents
+    }:
+        raise ValueError("invalid blocked session turns")
+    for child, parent in plan.parents.items():
+        row = by_id.get(plan.request_id(child))
+        prior = by_id.get(plan.request_id(parent))
+        if row and (
+            not prior
+            or not prior.summary.success
+            or row.started < prior.terminal + plan.think_ms * 1_000_000
+        ):
+            raise ValueError("invalid session dependency or think time")
     if (
         len(by_id) != len(rows)
-        or (not partial and len(rows) != plan.total)
+        or (not partial and len(rows) + len(blocked) != plan.total)
         or not by_id.keys() <= {plan.request_id(i) for i in range(plan.total)}
     ):
         raise ValueError("incomplete steady waves")
@@ -421,6 +482,18 @@ def evaluate_waves(
             "output_mismatch": mismatch,
             "output_unknown": missing,
         }
+    if plan.session_turns > 1:
+        output["session"] = {
+            "turns": plan.session_turns,
+            "think_ms": plan.think_ms,
+            "blocked": len(blocked),
+            "continued": sum(plan.request_id(i) in by_id for i in plan.parents),
+            "reasons": dict(Counter(blocked.values())),
+        }
+    if slo.ttft_p90_ms is not None or slo.min_goodput_ratio is not None:
+        gates = aggregate_sla([r.summary for r in rows], slo)["window_checks"]
+        output["aggregate_checks"] = gates
+        latency = _all([latency, *gates.values()])
     if plan.grouped:
         output["buckets"] = _bucket_results(by_id, plan)
     return {
@@ -433,7 +506,7 @@ def evaluate_waves(
                 cache,
                 latency,
                 output.get("forced_output", "pass"),
-                "fail" if warmed is False else "pass",
+                "fail" if warmed is False or blocked else "pass",
                 "unknown" if partial else "pass",
             ]
         ),

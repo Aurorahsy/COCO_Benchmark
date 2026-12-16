@@ -312,3 +312,39 @@ test("compose custom texts, staged tool history, mixed lengths and timed arrival
   assert.equal(ctx.completeConfig().load.stages,undefined);
   assert.match(get("mix").textContent,/2 条预热.*7 条测量/);
 });
+
+test("SLA, sessions, search and metrics survive edits and clear on a plain template",async()=>{
+  const {ctx,get}=dashboard(), options=savedOptions();
+  ctx.fetch=async()=>({ok:true,json:async()=>options});
+  await ctx.loadOptions(true);
+  const raw=options.presets.silicon;
+  ctx.apply({...raw,load:{...raw.load,session_turns:3,think_ms:120,session_limit:4096},
+    sla:{ttft_ms:1200,min_goodput_ratio:0.95},search:[1,2,4],cache_retries:2,
+    metrics:{endpoint:"http://demo.invalid/metrics",model:"A",interval:2}});
+  assert.equal(get("min_goodput_ratio").value,95);
+  const saved=JSON.parse(JSON.stringify(ctx.completeConfig()));
+  assert.deepEqual(saved.sla,{ttft_ms:1200,min_goodput_ratio:0.95});
+  assert.deepEqual(saved.search,[1,2,4]);
+  assert.equal(saved.cache_retries,2);
+  assert.equal(saved.load.session_turns,3);
+  assert.equal(saved.load.think_ms,120);
+  assert.equal(saved.load.rounds,3);
+  assert.equal(saved.metrics.model,"A");
+  ctx.apply(raw);
+  const plain=ctx.completeConfig();
+  assert.equal(plain.sla,undefined);
+  assert.equal(plain.search,undefined);
+  assert.equal(plain.metrics,undefined);
+  assert.equal(plain.load.session_turns,1);
+});
+
+test("queued work cancels by id and server concurrency is labelled separately",async()=>{
+  const {ctx,get}=dashboard();
+  const calls=[];
+  ctx.fetch=async(url,req)=>{calls.push([url,JSON.parse(req.body)]);return {ok:true,json:async()=>({})}};
+  ctx.jobs({queue:[{job_id:"second",model:"A",max_requests:42}],server:{running:3,waiting:8,samples:2,peak:5,missed:1}});
+  assert.match(get("serverStatus").textContent,/运行 3 · 等待 8/);
+  assert.match(get("queueTitle").textContent,/1 \/ 8/);
+  await get("queue").children[0].children[0].onclick();
+  assert.deepEqual(calls,[["/cancel",{job_id:"second"}]]);
+});

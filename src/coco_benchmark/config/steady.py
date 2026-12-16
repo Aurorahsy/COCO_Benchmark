@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +15,7 @@ from coco_benchmark.workload.synthetic.composition import composition
 from coco_benchmark.workload.tokenization import HuggingFaceTokenizer, SimpleTokenizer
 
 from .connection import normalize_endpoint
+from .controls import Controls, controls, dataset_config
 from .profiles import TEMPLATE_DIR, check_profile, profile_for_owner, validate_name
 
 SILICON = "https://api.siliconflow.cn/v1"
@@ -213,6 +214,7 @@ class Experiment:
     output: Path
     auth: dict
     context: dict
+    controls: Controls
 
     def preview(self, specs=()):
         deltas = [int(r.workload_tags["context_delta_tokens"]) for r in specs]
@@ -223,6 +225,8 @@ class Experiment:
             for row in distribution["distribution"]:
                 row["history_calls"] = by_stage[row["maximum"], row["stage"]]
         return {
+            "sla": asdict(self.controls.sla),
+            "budget": self.controls.bounds(self.plan),
             "text_rows": len(self.context.get("texts", [])),
             "grow_tools": self.context.get("grow", False),
             **({"history_call_range": [min(counts), max(counts)]} if counts else {}),
@@ -248,6 +252,11 @@ def prepare(raw, base=Path(".")):
     if not isinstance(raw, dict) or set(raw) - {
         "context",
         "texts",
+        "dataset",
+        "sla",
+        "search",
+        "cache_retries",
+        "metrics",
         "description",
         "endpoint",
         "api_url",
@@ -288,6 +297,9 @@ def prepare(raw, base=Path(".")):
     elif next(iter(auth.values())) is not True:
         raise ValueError("prompt or disabled must be true")
     plan = SteadyPlan.from_load(raw.get("load", {}))
+    raw = dataset_config(raw, base)
+    options = controls(raw, plan)
+    plan = options.plans(plan)[0]
     context = composition(raw, plan)
     output = _path(base, raw.get("output_dir", "results"))
     try:
@@ -296,6 +308,10 @@ def prepare(raw, base=Path(".")):
         raise ValueError("install coco-benchmark[tokenizers]") from None
     except (OSError, RuntimeError, json.JSONDecodeError) as e:
         raise ValueError("cannot load tokenizer. Check repository, revision and local files") from e
-    if (context.get("tools") or context.get("history")) and isinstance(tokenizer, BodyTokenizer):
+    if (plan.session_turns > 1 or context.get("tools") or context.get("history")) and isinstance(
+        tokenizer, BodyTokenizer
+    ):
         raise ValueError("仅正文模式无法统计工具和历史消息，请改用完整聊天模板。")
-    return Experiment(endpoint, exact, model.strip(), plan, tokenizer, output, auth, context)
+    return Experiment(
+        endpoint, exact, model.strip(), plan, tokenizer, output, auth, context, options
+    )

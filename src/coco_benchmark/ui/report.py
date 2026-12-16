@@ -58,6 +58,8 @@ def _request(row, origin, thresholds):
         "target": tags.get("target_tokens"),
         "group": tags.get("prefix_group"),
         "stage": tags.get("stage"),
+        "parent": tags.get("parent"),
+        "actual_input": tags.get("actual_input"),
         "history_calls": tags.get("history_calls"),
         "text_row": tags.get("text_row"),
         "cache": summary.cached_input_tokens / summary.input_tokens
@@ -98,9 +100,14 @@ def report_data(path: Path) -> dict:
         trace["early_stop"] = {
             k: stop[k] for k in ("planned", "started", "completed", "cancelled", "not_started")
         }
+    if server := receipt["metadata"].get("server_concurrency"):
+        trace["server"] = {
+            k: server.get(k) for k in ("running", "waiting", "peak", "samples", "missed")
+        }
     if "steady" in trace["sla"]:
         plan = receipt["input_contract"]["replay"]["steady"]
         trace["cache_target"] = {k: plan[k] for k in ("ratio", "tolerance", "concurrency")}
+        trace["cache_target"]["prefix_offset"] = plan.get("prefix_offset", 0)
         trace["cache_target"]["schedule"] = plan.get("schedule", "waves")
         trace["cache_target"]["requests_per_second"] = plan.get("requests_per_second")
     trace["duration_ms"] = report["time_window"]["duration_ms"]

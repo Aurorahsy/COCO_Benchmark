@@ -1,0 +1,342 @@
+"""Optional controls tested against deterministic local transports."""
+
+import asyncio
+import json
+import sys
+
+import httpx
+import pytest
+
+from coco_benchmark.cli.main import main
+from coco_benchmark.config.steady import prepare, presets
+from coco_benchmark.config.templates import portable
+from coco_benchmark.steady import build_waves, execute
+from coco_benchmark.ui.report import report_data
+from coco_benchmark.ui.studio import Studio
+
+
+def reply(text="actual response", cached=384):
+    usage = {
+        "prompt_tokens": 512,
+        "completion_tokens": 2,
+        "prompt_tokens_details": {"cached_tokens": cached},
+    }
+    return httpx.Response(
+        200,
+        text="data: "
+        + json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})
+        + "\n\ndata: "
+        + json.dumps({"usage": usage})
+        + "\n\n",
+    )
+
+
+def local(path, raw, respond):
+    exp = prepare(raw, path)
+    specs = build_waves(exp.plan, exp.tokenizer, exp.context)
+    result = asyncio.run(execute(exp, specs, None, transport=httpx.MockTransport(respond)))
+    view = report_data(exp.output / result["run_id"])
+    assert view["status"] == "verified"
+    return result, view
+
+
+def test_sla_cli_and_data(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    data = '{"q":{"text":"A"},"parts":["B"]}\n'
+    (tmp_path / "items.jsonl").write_text(data)
+    (tmp_path / "limits.yaml").write_text("ttft_ms: 333\ntpot_ms: 50")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "coco-benchmark",
+            "steady",
+            "smoke",
+            "--sla",
+            "limits.yaml",
+            "--ttft-ms",
+            "250",
+            "--dataset",
+            "items.jsonl",
+            "--fields",
+            "q.text,parts.0",
+        ],
+    )
+    assert main() == 0
+    preview, _ = json.JSONDecoder().raw_decode(capsys.readouterr().out)
+    assert (
+        preview["text_rows"] == 1
+        and preview["sla"]["ttft_ms"] == 250
+        and preview["sla"]["tpot_ms"] == 50
+    )
+    app = Studio(tmp_path, [])
+    for fmt, text, fields in [
+        ("jsonl", data, ["q.text", "parts.0"]),
+        ("csv", "col,other\nA,B", ["col", "other"]),
+        ("json", '[{"text":"A B"}]', ["text"]),
+    ]:
+        assert app.post("/dataset", {"format": fmt, "text": text, "fields": fields}) == {
+            "texts": ["A B"]
+        }
+    with pytest.raises(ValueError):
+        app.post("/dataset", {"format": "json", "text": "[{}]", "fields": ["missing"]})
+    raw = presets()["smoke"]
+    for empty in (None, {}, {"ttft_ms": None}):
+        assert prepare({**raw, "sla": empty}).controls.sla.ttft_ms == 2000
+    for extra in [
+        {"sla": {"tpot_ms": False}},
+        {"sla": {"min_goodput_ratio": 2}},
+        {"search": [2, 1]},
+        {"dataset": {"path": "file"}},
+        {"cache_retries": 6},
+    ]:
+        with pytest.raises(ValueError):
+            portable({**raw, **extra})
+    raw.update(sla={"ttft_p90_ms": 0.0000001, "min_goodput_ratio": 0.5})
+    result, view = local(tmp_path, raw, lambda _: reply())
+    assert (
+        result["decision"] == "fail"
+        and view["trace"]["sla"]["window_checks"]["ttft_p90_ms"] == "fail"
+    )
+
+
+@pytest.mark.parametrize("schedule", ["continuous", "waves", "poisson"])
+def test_sessions(tmp_path, schedule):
+    raw = presets()["smoke"]
+    raw.update(texts=["a", "b", "c", "d", "e", "f"])
+    raw["load"].update(session_turns=3, think_ms=2, schedule=schedule)
+    if schedule == "poisson":
+        raw["load"]["requests_per_second"] = 200
+    calls = []
+
+    def respond(request):
+        messages = json.loads(request.content)["messages"]
+        calls.append(messages)
+        suffix = messages[-1]["content"][-1]
+        if len(messages) > 1:
+            assert messages[-2]["role"] == "assistant"
+            assert messages[-2]["content"] == "reply " + chr(ord(suffix) - 2)
+        return reply("reply " + suffix)
+
+    result, view = local(tmp_path, raw, respond)
+    assert sorted(len(x) for x in calls) == [1, 1, 1, 1, 3, 3, 5, 5]
+    assert result["session"]["continued"] == 4
+    assert sum(bool(r["parent"]) for r in view["rows"]) == 4
+
+
+def test_blocking_does_not_fabricate_requests(tmp_path):
+    raw = presets()["smoke"]
+    raw["load"].update(session_turns=3, session_limit=512)
+    result, view = local(tmp_path, raw, lambda _: reply())
+    assert result["session"]["blocked"] == 4 and result["decision"] == "fail"
+    assert len(view["rows"]) == 4
+
+
+def test_search_and_feedback(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search=[1, 2], cache_retries=1)
+
+    def respond(request):
+        return reply(cached=350 if len(calls) < 4 else 384)
+
+    calls = []
+
+    def send(req):
+        response = respond(req)
+        calls.append(req)
+        return response
+
+    result, _ = local(tmp_path, raw, send)
+    trials = result["trials"]
+    assert [t["concurrency"] for t in trials[:3]] == [1, 1, 2]
+    assert trials[1]["prefix_offset"] == 0.05
+    assert trials[-1]["confirmation"] and result["best"]["confirmed_qps"] > 0
+    assert len(calls) <= prepare(raw).preview()["budget"]["max_requests"]
+    assert list((tmp_path / "results").glob("series-*.json"))
+
+
+def test_server_sample(tmp_path):
+    raw = presets()["smoke"]
+    raw["metrics"] = {"endpoint": "http://observed.invalid/metrics", "model": "A"}
+
+    def respond(req):
+        if req.method == "GET":
+            assert "authorization" not in req.headers
+            return httpx.Response(
+                200,
+                text='vllm:num_requests_running{model_name="A"} 4\nvllm:num_requests_running{model_name="B"} 9\nvllm:num_requests_waiting{model_name="A"} 2\n',
+            )
+        return reply()
+
+    result, view = local(tmp_path, raw, respond)
+    assert result["server_concurrency"]["peak"] == 4
+    assert view["trace"]["server"]["waiting"] == 2
+
+
+def test_spawn_queue_cancel_and_finish(tmp_path):
+    import os
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    wait = Event()
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            wait.wait(10)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(reply().content)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fake) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        app = Studio(tmp_path, [], isolated=True)
+        raw = presets()["smoke"]
+        raw.update(endpoint=f"http://127.0.0.1:{server.server_port}", auth={"disabled": True})
+
+        def start():
+            preview = app.post("/preview", raw)
+            return app.post("/execute", {"ticket": preview["ticket"], "queue": True})
+
+        try:
+            one, two, three = start(), start(), start()
+            assert one["state"] == "running" and two["position"] == 1 and three["position"] == 2
+            app.post("/cancel", {"job_id": three["job_id"]})
+            assert len(app.status()["queue"]) == 1
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not app.status()["started"]:
+                time.sleep(0.05)
+            first = app.status()
+            assert first["pid"] and first["pid"] != os.getpid() and first["started"]
+            app.post("/stop", {"job_id": one["job_id"]})
+            while time.monotonic() < deadline and app.status()["job_id"] == one["job_id"]:
+                time.sleep(0.05)
+            wait.set()
+            while time.monotonic() < deadline and app.status()["state"] == "running":
+                time.sleep(0.05)
+            state = app.status()
+            assert state["state"] == "finished" and state["pid"] != first["pid"]
+            assert state["job_id"] == two["job_id"] and not state["queue"]
+            assert len(app.paths) == 2
+            assert report_data(app.paths[0])["trace"]["early_stop"]["completed"] == 0
+            assert report_data(app.paths[1])["status"] == "verified"
+        finally:
+            wait.set()
+            server.shutdown()
+
+
+def test_optional_sla_replaces_file_and_search_previews_first_level(tmp_path, monkeypatch, capsys):
+    import yaml
+
+    raw = presets()["smoke"]
+    raw["sla"] = {"ttft_ms": 17}
+    (tmp_path / "plan.yaml").write_text(yaml.safe_dump(raw))
+    (tmp_path / "empty.yaml").write_text("sla:\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "coco-benchmark",
+            "steady",
+            "--config",
+            "plan.yaml",
+            "--sla",
+            "empty.yaml",
+            "--search",
+            "1,2,4",
+            "--total-requests",
+            "24",
+            "--cache-retries",
+            "1",
+        ],
+    )
+    assert main() == 0
+    preview, _ = json.JSONDecoder().raw_decode(capsys.readouterr().out)
+    assert preview["sla"]["ttft_ms"] == 2000
+    assert preview["plan"]["concurrency"] == 1
+    assert preview["budget"] == {"levels": [1, 2, 4], "max_runs": 7, "max_requests": 168}
+
+
+def test_parent_failure_and_stop_search(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search=[1, 2, 4], cache_retries=2)
+    raw["load"].update(session_turns=3)
+    result, view = local(tmp_path, raw, lambda _: httpx.Response(503))
+    assert result["session"]["reasons"] == {"parent_unavailable": 2}
+    assert result["failed"] == len(view["rows"]) == 2
+    assert len(result["trials"]) == 1 and result["best"] is None
+
+
+def test_search_without_cache_evidence(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search=[1, 2, 4], cache_retries=1)
+    result, _ = local(tmp_path, raw, lambda _: reply(cached=None))
+    assert len(result["trials"]) == 1
+    assert result["decision"] == "unknown" and result["best"] is None
+
+
+def test_incomplete_confirmation_has_no_winner(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(search=[1, 2])
+    calls = []
+
+    def mock(req):
+        calls.append(req)
+        return reply(cached=384 if len(calls) <= 4 else 50)
+
+    result, _ = local(tmp_path, raw, mock)
+    assert [t["concurrency"] for t in result["trials"]] == [1, 2, 1]
+    assert result["best"] is None and result["decision"] == "fail"
+
+
+def test_dataset_multiline_stays_one_measurement(tmp_path):
+    app = Studio(tmp_path, [])
+    assert app.post(
+        "/dataset", {"text": 'question\n"one\ntwo"\n', "format": "csv", "fields": ["question"]}
+    ) == {"texts": ["one two"]}
+
+
+def test_staged_sessions_and_think_time(tmp_path):
+    raw = presets()["smoke"]
+    raw["load"].update(session_turns=3, stages=[50, 75, 100], think_ms=110)
+    raw["load"].pop("rounds")
+    raw["load"].update(total_requests=9)
+    calls = []
+
+    def respond(request):
+        messages = json.loads(request.content)["messages"]
+        calls.append(len(messages))
+        return reply()
+
+    result, view = local(tmp_path, raw, respond)
+    assert result["session"]["continued"] == 4
+    assert sorted(calls) == [1] * 5 + [3] * 2 + [5] * 2
+    assert len(view["rows"]) == 9
+    assert result["healthy"]
+
+
+def test_live_session_does_not_run_model_tools(tmp_path):
+    raw = presets()["smoke"]
+    raw.update(context={"auto": True})
+    raw["load"].update(session_turns=3)
+
+    def respond(req):
+        call = {
+            "index": 0,
+            "id": "next",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+        }
+        data = {
+            "choices": [
+                {"delta": {"content": "text", "tool_calls": [call]}, "finish_reason": "tool_calls"}
+            ]
+        }
+        return httpx.Response(200, text="data: " + json.dumps(data) + "\n\ndata: [DONE]\n\n")
+
+    result, view = local(tmp_path, raw, respond)
+    assert result["session"]["reasons"] == {"parent_unavailable": 4}
+    assert len(view["rows"]) == 4

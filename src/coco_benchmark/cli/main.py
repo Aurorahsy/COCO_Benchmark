@@ -15,10 +15,11 @@ from coco_benchmark import __version__
 from coco_benchmark.config import load_request_profile
 from coco_benchmark.config.connection import normalize_endpoint as _normalize_endpoint
 from coco_benchmark.config.connection import resolve_api_key
+from coco_benchmark.config.controls import cli_sla
+from coco_benchmark.config.controls import thresholds as resolve_thresholds
 from coco_benchmark.domain.common import content_hash, to_primitive
 from coco_benchmark.domain.run import MeasurementWindow
 from coco_benchmark.engines import EngineMetricsMonitor, PrometheusEngineAdapter
-from coco_benchmark.metrics import SlaThresholds
 from coco_benchmark.metrics.offline import inspect_run
 from coco_benchmark.protocols import OpenAIChatAdapter
 from coco_benchmark.replay import MvpRunner, RuntimeTarget
@@ -91,6 +92,28 @@ def build_parser() -> argparse.ArgumentParser:
     credentials.add_argument("--key-owner", help="use this owner's single key for the endpoint")
     steady.add_argument("--save-template", metavar="NAME", help="save a reusable local plan")
     steady.add_argument("--concurrency", type=int)
+    steady.add_argument("--sla", type=Path, help="optional YAML threshold file")
+    for field in (
+        "ttft-ms",
+        "tpot-ms",
+        "e2e-ms",
+        "inter-output-p99-ms",
+        "ttft-p90-ms",
+        "min-decode-tps",
+        "min-goodput-ratio",
+    ):
+        steady.add_argument("--" + field, type=float)
+    steady.add_argument(
+        "--search", metavar="1,2,4", help="ascending concurrency levels and one confirmation"
+    )
+    steady.add_argument("--cache-retries", type=int)
+    steady.add_argument("--metrics-endpoint")
+    steady.add_argument("--metrics-interval", type=float)
+    steady.add_argument("--metrics-model")
+    steady.add_argument("--dataset", type=Path)
+    steady.add_argument("--fields", help="comma-separated text columns or dotted paths")
+    for field in ("session-turns", "think-ms", "session-limit"):
+        steady.add_argument("--" + field, type=int)
     steady.add_argument(
         "--texts-file", type=Path, help="UTF-8 text, one measurement prompt per line"
     )
@@ -188,9 +211,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--measure-ms", type=int, help="fixed measurement duration within the trace")
     run.add_argument("--drain-ms", type=int, help="extra SLA follow-up time (default: all)")
     sla = run.add_argument_group("SLA thresholds")
-    defaults = SlaThresholds()
-    sla.add_argument("--ttft-ms", type=float, default=defaults.ttft_ms, help="per request")
-    sla.add_argument("--tpot-ms", type=float, default=defaults.tpot_ms, help="per request")
+    sla.add_argument("--sla", type=Path, help="optional YAML threshold file")
+    sla.add_argument("--e2e-ms", type=float)
+    sla.add_argument("--inter-output-p99-ms", type=float)
+    sla.add_argument("--ttft-ms", type=float, help="per request")
+    sla.add_argument("--tpot-ms", type=float, help="per request")
     sla.add_argument("--min-decode-tps", type=float, help="per-request decode tokens/s")
     sla.add_argument(
         "--ttft-p90-ms", type=float, help="trace or window p90 among successful requests"
@@ -233,13 +258,7 @@ async def _run(args: argparse.Namespace) -> int:
     endpoint = _normalize_endpoint(
         args.server if args.api_url is None else args.api_url, exact=args.api_url is not None
     )
-    thresholds = SlaThresholds(
-        ttft_ms=args.ttft_ms,
-        tpot_ms=args.tpot_ms,
-        min_decode_tps=args.min_decode_tps,
-        ttft_p90_ms=args.ttft_p90_ms,
-        min_goodput_ratio=args.min_goodput_ratio,
-    )
+    thresholds = resolve_thresholds(cli_sla(args))
     bundle = load_dataset_bundle(args.dataset, args.dataset_id, args.protocol)
     requests = bundle.load_requests()
     request_profile = load_request_profile(args.request_config)

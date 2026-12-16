@@ -348,6 +348,13 @@ coco-benchmark report results/window-demo
 
 工作台点击「提前终止并生成报告」，或在 `steady --execute` 运行期间按 Ctrl+C，等待核验完成。CLI 返回 130 并打印报告目录。详见[提前终止并生成报告](../README.md#提前终止并生成报告)。
 
+### 稳态高级设置
+
+- [会话、SLA 与观测](../README.md#会话sla-与观测) 提供可复制的 YAML、默认阈值和最大请求量示例。`steady` 与 `run` 支持 `--sla` 独立配置文件，留空保留默认阈值。稳态配置单顶层可写 `sla`，命令行单项覆盖同名阈值。
+- `steady` 使用 `--session-turns`、`--think-ms`、`--session-limit` 配置连续文本对话。报告的 `sla.steady.session` 区分续接和未发出的阻断请求。工具历史仅回放。
+- `--search 1,2,4` 和 `--cache-retries 1` 分别启用并发升档和整轮校准。每轮单独核验。比较 `series-*.json` 的 `trials`、`best.confirmed_qps` 与 `best.stable`，复测未通过时 `best` 为空。服务端指标可通过 `--metrics-endpoint`、`--metrics-model`、`--metrics-interval` 采集。原始并发采样独立保存，不纳入请求事件复算。
+- [导入数据与排队](../README.md#导入数据与排队) 说明 CSV、JSON 与 JSONL 字段选择。此处 `steady --dataset` 接受数据文件，旧版 `run --dataset` 仍使用协议数据包。工作台队列仅保留在当前工作台进程中。
+
 ### 离线报告界面
 
 ```bash

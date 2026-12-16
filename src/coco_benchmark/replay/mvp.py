@@ -77,6 +77,7 @@ class MvpRunner:
         steady: SteadyPlan | None = None,
         lane_factory=None,
         live: LiveMetrics | None = None,
+        sessions=None,
     ) -> None:
         self._limits = ReplayLimits(
             max_in_flight,
@@ -84,6 +85,7 @@ class MvpRunner:
             max_prepared_bytes,
             max_in_flight_bytes,
         )
+        self._sessions = sessions
         self._live = live
         self._steady = steady
         self._lane_factory = lane_factory
@@ -115,6 +117,9 @@ class MvpRunner:
         self._output_directory.mkdir(parents=True, exist_ok=True)
         events_path = self._output_directory / "events.jsonl"
         requests_path = self._output_directory / "requests.jsonl"
+        requests = list(requests)
+        sessions = self._sessions
+        blocked = sessions.blocked if sessions else {}
         profile = self._target.request_profile
         caps = (
             profile.output.resolve(len(requests))
@@ -159,6 +164,29 @@ class MvpRunner:
             index: int, compiled: CompiledRequest, dispatch: Dispatch, adapter=None
         ) -> int:
             spec = requests[index]
+            if sessions and index in self._steady.parents:
+                try:
+                    updated = await sessions.continuation(index, spec, requests)
+                except asyncio.CancelledError:
+                    if stopping():
+                        return perf_counter_ns()
+                    raise
+                if not updated or stopping():
+                    return perf_counter_ns()
+                requests[index] = spec = updated
+                if not self._steady.paced:
+                    # A follow-up becomes eligible after its parent and think time.
+                    ready = perf_counter_ns()
+                    dispatch = replace(dispatch, eligible_ns=ready, acquired_ns=ready)
+                compiled = compile_one(index)
+                if (
+                    len(compiled.encoded_body)
+                    > min(self._limits.prepared_bytes, self._limits.in_flight_bytes)
+                    // self._steady.concurrency
+                ):
+                    blocked[spec.request_id] = "request_size"
+                    return perf_counter_ns()
+            session_events = []
             attempt_id = f"{spec.request_id}:1"
             context = AttemptContext(
                 actual_run_id,
@@ -199,6 +227,8 @@ class MvpRunner:
                         )
                     if (sequence == 0) != (event.event_type is ResponseEventType.ATTEMPT_STARTED):
                         raise ValueError(f"invalid attempt start for {attempt_id}")
+                    if sessions and index in sessions.needed:
+                        session_events.append(event)
                     sequence += 1
                     if event.event_type in terminal_types:
                         terminal = event.client_monotonic_ns
@@ -224,6 +254,8 @@ class MvpRunner:
                         )
             if terminal is None:
                 raise ValueError(f"missing terminal event for {attempt_id}")
+            if session_events and not stopping():
+                sessions.finish(index, spec, self._adapter.finalize(session_events), terminal)
             return terminal
 
         def summarize(index: int, dispatch: Dispatch, events: list[ResponseEvent]) -> dict:
@@ -345,7 +377,7 @@ class MvpRunner:
             self._live.finish_partial(early_stop, start_ns, summaries)
         if (
             pending
-            or (not early_stop and completed != len(requests))
+            or (not early_stop and completed + len(blocked) != len(requests))
             or pipeline.accepted != event_file.records
         ):
             raise ValueError("incomplete telemetry, refusing to publish receipt")
@@ -365,7 +397,11 @@ class MvpRunner:
         sla = aggregate_sla(summaries, self._thresholds)
         if self._steady:
             sla["steady"] = evaluate_waves(
-                observations, self._steady, self._thresholds, partial=bool(early_stop)
+                observations,
+                self._steady,
+                self._thresholds,
+                partial=bool(early_stop),
+                blocked=blocked,
             )
             sla["window_checks"]["steady"] = sla["steady"]["decision"]
         throughput = aggregate_throughput(
@@ -474,6 +510,7 @@ class MvpRunner:
             warnings=("event_queue_backpressure",) if pipeline.blocks else (),
             metadata={
                 **self._run_metadata,
+                **({"blocked": blocked} if blocked else {}),
                 **({"early_stop": early_stop} if early_stop else {}),
                 "status_history": lifecycle.history,
                 "trace_start_ns": start_ns,

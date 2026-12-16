@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import yaml
 
+from coco_benchmark.config.controls import read_dataset
 from coco_benchmark.config.profiles import (
     credential_catalog,
     get_key,
@@ -29,6 +30,7 @@ from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.steady import build_waves, execute
 
 from .follow import FollowRun
+from .worker import Worker
 
 
 def studio_page():
@@ -42,7 +44,12 @@ def studio_page():
 
 
 class Studio:
-    def __init__(self, root, paths, *, follow_run=None):
+    def __init__(self, root, paths, *, follow_run=None, isolated=False):
+        self.closed = False
+        self.isolated = isolated
+        self.queue = []
+        self.recent = []
+        self.preview_lock = Lock()
         self.root = root.resolve()
         self.paths = paths
         self.follow = FollowRun(self.root, follow_run) if follow_run else None
@@ -50,6 +57,14 @@ class Studio:
         self.lock = Lock()
         self.job = None
         self.metrics = None
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.pending = None
+            self.queue.clear()
+            if self.job and self.job["state"] == "running":
+                self.metrics.request_stop()
 
     def status(self):
         with self.lock:
@@ -61,24 +76,92 @@ class Studio:
                         self.follow = None
                         return {"state": "idle", "message": "无法继续跟踪，请检查结果文件。"}
                 return {"state": "idle"}
-            return {**self.job, **self.metrics.snapshot()}
+            return {
+                **self.job,
+                **self.metrics.snapshot(),
+                "recent": list(self.recent),
+                "queue": [
+                    {
+                        "job_id": j,
+                        "model": exp.model,
+                        "max_requests": exp.controls.bounds(exp.plan)["max_requests"],
+                    }
+                    for j, exp, _, _ in self.queue
+                ],
+            }
+
+    def start(self, job_id, exp, specs, key):
+        self.metrics = Worker(exp.plan) if self.isolated else LiveMetrics(exp.plan)
+        self.job = {
+            "job_id": job_id,
+            "state": "running",
+            "model": exp.model,
+            "distribution": exp.plan.distribution()["distribution"] if exp.plan.grouped else None,
+            "input_tokens": None if exp.plan.grouped else exp.plan.input_tokens,
+            "max_output_tokens": None if exp.plan.grouped else exp.plan.max_output_tokens,
+            "force_max": exp.plan.force_max,
+            "budget": exp.controls.bounds(exp.plan),
+        }
+        Thread(
+            target=self.run, args=(exp, specs, key), name="coco-studio-run", daemon=False
+        ).start()
+        return dict(self.job)
 
     def run(self, exp, specs, key):
         try:
-            result = asyncio.run(execute(exp, specs, key, live=self.metrics))
-            with self.lock:
-                self.paths.append(self.root / result["run_id"])
+            if self.isolated:
+                result = self.metrics.run(exp, specs, key)
+            else:
+                result = asyncio.run(execute(exp, specs, key, live=self.metrics))
+        except Exception:  # noqa: BLE001 - never expose raw service errors
+            result = None
+        with self.lock:
+            if result is not None:
+                for trial in result.get("trials", []):
+                    self.paths.append(self.root / trial["run_id"])
+                path = self.root / result["run_id"]
+                if path not in self.paths:
+                    self.paths.append(path)
                 self.job.update(
-                    state="finished", index=len(self.paths) - 1, decision=result["decision"]
+                    state="finished",
+                    index=self.paths.index(path),
+                    decision=result["decision"],
+                    best=result.get("best"),
+                    blocked=result.get("session", {}).get("blocked", 0),
                 )
-        except Exception:  # noqa: BLE001 - only sanitized state is returned to the browser
-            with self.lock:
-                self.job.update(
-                    state="failed",
-                    message="执行中断，未生成已核验的报告。请检查本地结果目录与服务配置。",
-                )
+            else:
+                self.job.update(state="failed", message="执行中断，请检查本地结果与服务配置。")
+            self.recent = ([dict(self.job)] + self.recent)[:12]
+            if self.queue:
+                self.start(*self.queue.pop(0))
 
     def post(self, route, body):
+        if not isinstance(body, dict):
+            raise TypeError("invalid request")
+        if route == "/dataset":
+            return {"texts": read_dataset(body["text"], body["format"], body["fields"])}
+        if route == "/preview":
+            with self.preview_lock:
+                with self.lock:
+                    self.pending = None
+                body = portable(body)
+                exp = prepare({**body, "output_dir": str(self.root)})
+                specs = build_waves(exp.plan, exp.tokenizer, exp.context)
+                ticket = token_urlsafe(24)
+                with self.lock:
+                    self.pending = ticket, exp, specs
+                return dict(
+                    **exp.preview(specs),
+                    ticket=ticket,
+                    yaml=yaml.safe_dump(body, allow_unicode=True, sort_keys=False),
+                )
+        if route == "/cancel":
+            with self.lock:
+                for i, entry in enumerate(self.queue):
+                    if entry[0] == body.get("job_id"):
+                        self.queue.pop(i)
+                        return {"cancelled": True}
+                raise ValueError("任务已离开等待队列，请刷新查看")
         if route == "/distribution":
             return SteadyPlan.from_load(body).distribution()
         if route == "/status":
@@ -114,8 +197,11 @@ class Studio:
                 "profiles": {name: info["endpoint"] for name, info in catalog.items()},
                 "owners": {name: info["owner"] for name, info in catalog.items()},
             }
-        if self.job and self.job["state"] == "running":
-            raise ValueError("已有压测正在进行，请等待完成")
+        running = self.job and self.job["state"] == "running"
+        if running and route == "/execute" and body.get("queue") is not True:
+            raise ValueError("已有压测正在进行，请选择加入队列")
+        if running and len(self.queue) >= 8 and route == "/execute":
+            raise ValueError("队列已满，最多等待 8 项")
         if route == "/import":
             return import_yaml(body["yaml"])
         if route == "/template":
@@ -127,19 +213,9 @@ class Studio:
             return profiles()
         if route == "/alias":
             return save_alias(body["name"], body["repo"])
-        if route == "/preview":
-            self.pending = None
-            body = portable(body)
-            exp = prepare({**body, "output_dir": str(self.root)})
-            specs = build_waves(exp.plan, exp.tokenizer, exp.context)
-            ticket = token_urlsafe(24)
-            self.pending = ticket, exp, specs
-            return dict(
-                **exp.preview(specs),
-                ticket=ticket,
-                yaml=yaml.safe_dump(body, allow_unicode=True, sort_keys=False),
-            )
         if route == "/execute":
+            if self.closed:
+                raise ValueError("工作台正在关闭")
             if not self.pending or body.get("ticket") != self.pending[0]:
                 raise ValueError("预览已过期，请重新校验")
             _, exp, specs = self.pending
@@ -151,26 +227,11 @@ class Studio:
                 key = valid_key(body.get("key"))
             self.pending = None
             self.follow = None
-            self.metrics = LiveMetrics(exp.plan)
-            self.job = {
-                "job_id": uuid4().hex,
-                "state": "running",
-                "model": exp.model,
-                "distribution": exp.plan.distribution()["distribution"]
-                if exp.plan.grouped
-                else None,
-                "input_tokens": None if exp.plan.grouped else exp.plan.input_tokens,
-                "max_output_tokens": None if exp.plan.grouped else exp.plan.max_output_tokens,
-                "force_max": exp.plan.force_max,
-            }
-            try:
-                Thread(
-                    target=self.run, args=(exp, specs, key), name="coco-studio-run", daemon=False
-                ).start()
-            except RuntimeError:
-                self.job = None
-                raise ValueError("无法启动任务，请重新校验") from None
-            return dict(self.job)
+            job_id = uuid4().hex
+            if running:
+                self.queue.append((job_id, exp, specs, key))
+                return {"job_id": job_id, "state": "queued", "position": len(self.queue)}
+            return self.start(job_id, exp, specs, key)
         raise ValueError("unknown action")
 
 

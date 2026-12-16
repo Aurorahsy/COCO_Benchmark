@@ -7,6 +7,7 @@ import yaml
 from coco_benchmark.metrics.steady import SteadyPlan
 from coco_benchmark.workload.synthetic.composition import composition
 
+from .controls import controls
 from .profiles import TEMPLATE_DIR, target_url, validate_name
 from .steady import PRESETS, SILICON, presets, source
 
@@ -19,6 +20,10 @@ def portable(raw):
         "tokenizer",
         "context",
         "texts",
+        "sla",
+        "search",
+        "cache_retries",
+        "metrics",
         "load",
         "auth",
         "description",
@@ -66,7 +71,8 @@ def portable(raw):
         settings.pop("seed")
     settings.pop("rounds" if plan.total_requests is not None else "total_requests")
     cfg["load"] = settings
-    composition(cfg, plan)
+    options = controls(cfg, plan)
+    composition(cfg, options.plans(plan)[0])
     if len(json.dumps(cfg, ensure_ascii=False, allow_nan=False).encode()) > 131072:
         raise ValueError("模板过大")
     return cfg

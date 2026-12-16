@@ -1,5 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
+const slaKeys=["ttft_ms","tpot_ms","e2e_ms","inter_output_p99_ms","min_decode_tps","ttft_p90_ms","min_goodput_ratio"];
+let composing=false;
 const keys=["concurrency","input_tokens","max_output_tokens","ratio","tolerance"];
 const fmt=(x,n=2)=>Number.isFinite(x)?x.toLocaleString("zh-CN",{maximumFractionDigits:n}):"—";
 const scheduleNames={continuous:"持续并发",waves:"同步轮次",steady:"等间隔",poisson:"泊松到达"};
@@ -171,18 +173,34 @@ $("readTexts").onclick=()=>$("textFile").click();
 $("textFile").onchange=()=>busy(async()=>{
   const file=$("textFile").files[0];$("textFile").value="";
   if(!file)return;
-  if(file.size>131072)throw Error("工作台支持 128 KiB 以内的文件。更大文本请用 CLI --texts-file。");
-  $("texts").value=await file.text();update();
+  if(file.size>131072)throw Error("工作台支持 128 KiB 以内的文件。大文件请用 CLI --dataset 或 --texts-file。");
+  const format=file.name.split(".").pop().toLowerCase(),text=await file.text();
+  const fields=$("dataFields").value.split(/[,，]/).map(k=>k.trim());
+  $("texts").value=format==="txt"?text:(await post("dataset",{format,text,fields})).texts.join("\n");
+  update();
 });
 $("matchRows").onclick=()=>{
   const rows=textRows().length;
   if(!rows){note("请先填写测量文本","error");return}
+  if($("search").value.trim()){
+    note("升压时各档预热数可能不同，请设置能覆盖全部测量文本的总条数。","error");
+    return;
+  }
   $("sizeMode").value="total";
   $("total_requests").value=warmupCount(config().load)+rows;
   update();
 };
 function apply(raw){
   const v=raw.load, tok=raw.tokenizer, previousEndpoint=currentEndpoint();
+  for(const k of slaKeys)$(k).value=raw.sla?.[k]==null?"":raw.sla[k]*(k==="min_goodput_ratio"?100:1);
+  $("search").value=(raw.search||[]).join(",");
+  $("cache_retries").value=raw.cache_retries??0;
+  $("metricsEndpoint").value=raw.metrics?.endpoint||"";
+  $("metricsModel").value=raw.metrics?.model||"";
+  $("metricsInterval").value=raw.metrics?.interval??1;
+  $("session_turns").value=v.session_turns??1;
+  $("think_ms").value=v.think_ms??0;
+  $("session_limit").value=v.session_limit??131072;
   $("textMode").value=raw.texts?"custom":"auto";
   $("texts").value=(raw.texts||[]).join("\n");
   const {auto,grow,...manual}=raw.context||{};
@@ -205,7 +223,7 @@ function apply(raw){
   $("schedule").value=v.schedule||"continuous";
   $("rps").value=v.requests_per_second??1;
   $("seed").value=v.seed??42;
-  $("sizeMode").value=v.total_requests!=null||$("schedule").value!=="waves"?"total":"rounds";
+  $("sizeMode").value=v.total_requests!=null||(!raw.search?.length&&$("schedule").value!=="waves")?"total":"rounds";
   const warmup=warmupCount(v);
   $("total_requests").value=v.total_requests??warmup+v.concurrency*v.rounds;
   $("rounds").value=v.rounds??Math.ceil((v.total_requests-warmup)/v.concurrency);
@@ -247,6 +265,17 @@ function config(){
 }
 function completeConfig(){
   const cfg=config();
+  for(const k of slaKeys)if($(k).value!==""){
+    cfg.sla??={};
+    cfg.sla[k]=$(k).valueAsNumber/(k==="min_goodput_ratio"?100:1);
+  }
+  for(const k of ["session_turns","think_ms","session_limit"])cfg.load[k]=$(k).valueAsNumber;
+  if($("search").value.trim())cfg.search=$("search").value.split(/[,，]/).map(Number);
+  if($("cache_retries").valueAsNumber)cfg.cache_retries=$("cache_retries").valueAsNumber;
+  if($("metricsEndpoint").value.trim()){
+    cfg.metrics={endpoint:$("metricsEndpoint").value.trim(),interval:$("metricsInterval").valueAsNumber};
+    if($("metricsModel").value.trim())cfg.metrics.model=$("metricsModel").value.trim();
+  }
   if($("textMode").value==="custom")cfg.texts=textRows();
   const mode=$("toolMode").value;
   if(mode==="auto")cfg.context={auto:true};
@@ -280,7 +309,10 @@ function update(e){
   const byTotal=$("sizeMode").value==="total";
   $("roundField").hidden=byTotal;$("totalField").hidden=!byTotal;
   updateBuckets();
-  const v=config().load,warmup=warmupCount(v);
+  const v=config().load;
+  const first=Number($("search").value.split(/[,，]/)[0]);
+  if(Number.isInteger(first)&&first>0)v.concurrency=first;
+  const warmup=warmupCount(v);
   const n=byTotal?v.total_requests:warmup+v.concurrency*v.rounds;
   const valid=Number.isInteger(n)&&Number.isInteger(v.concurrency)&&n>warmup&&v.concurrency>0;
   const staged=!!v.stages,custom=$("textMode").value==="custom",tools=$("toolMode").value;
@@ -304,7 +336,7 @@ function update(e){
     (paced?"按目标速率安排请求，并发达到上限时排队，实际在途数可能低于上限。":"先填满并发，任一请求结束就补下一条。全部发出后，在途数自然下降。")+
     (staged?"按各档阶段预热，先前阶段预热结束后可补位。":v.buckets?"每档首条预热结束后即可测量该档。":"前 "+fmt(v.concurrency)+" 条预热同一前缀，测量按计划编号分组，组间无需等待。");
   if((v.buckets||staged)&&!waves)$("scheduleHint").textContent+="若只剩未预热的档位，在途数会暂时降低。";
-  $("scheduleSummary").textContent=scheduleText(v)+" · "+fmt(v.concurrency)+" 并发";
+  $("scheduleSummary").textContent=scheduleText(v)+(first?" · 首档 ":" · ")+fmt(v.concurrency)+" 并发";
   const tail=(n-warmup)%v.concurrency;
   if(valid&&byTotal)$("rounds").value=Math.ceil((n-warmup)/v.concurrency);
   if(valid&&!byTotal)$("total_requests").value=n;
@@ -393,7 +425,12 @@ $("preview").onclick=()=>busy(async()=>{
   distributionVersion++;
   if(preview.plan.buckets||preview.plan.stages)renderDistribution(preview);
   else $("shared").textContent=preview.shared+" tokens";
-  note("校验通过 · "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
+  const limits=preview.sla;
+  const slaInfo="SLA · TTFT "+limits.ttft_ms+" / TPOT "+limits.tpot_ms+" / E2E "+limits.e2e_ms+" / 间隔 P99 "+limits.inter_output_p99_ms+" ms"+
+    (limits.min_decode_tps!=null?" · 解码 ≥ "+limits.min_decode_tps+" TPS":"")+
+    (limits.ttft_p90_ms!=null?" · TTFT P90 ≤ "+limits.ttft_p90_ms+" ms":"")+
+    (limits.min_goodput_ratio!=null?" · 达标率 ≥ "+fmt(limits.min_goodput_ratio*100)+"%":"");
+  note("校验通过 · 最多 "+preview.budget.max_runs+" 轮 / "+preview.budget.max_requests+" 条 · 并发 "+preview.budget.levels.join(" → ")+"\n"+slaInfo+"\n首档基线 "+preview.total+" 条请求 · "+preview.tools+" 个工具 · "+(preview.grow_tools?preview.history_call_range.join(" – "):preview.history_calls)+" 次历史调用\n"+preview.counting_mode+"\n工具与历史增量 "+preview.context_delta_tokens.join(" – ")+" tokens\n"+preview.model+"\n"+preview.endpoint+"\n"+preview.tokenizer,"ready");
 });
 $("export").onclick=()=>{
   const url=URL.createObjectURL(new Blob([preview.yaml],{type:"text/yaml"}));
@@ -495,7 +532,7 @@ window.addEventListener("scroll",hideSample,{passive:true});
 window.addEventListener("resize",hideSample);
 
 function updateCharts(s){
-  if(samples.length&&samples[0].job_id!==s.job_id){
+  if(samples.length&&(samples[0].job_id!==s.job_id||samples[0].trial!==s.trial)){
     hideSample();samples.length=0;
   }
   samples.push({...s,clock:new Date().toLocaleTimeString("zh-CN",{hour12:false})});
@@ -537,17 +574,50 @@ $("stopRun").onclick=async()=>{
     }
   }
 };
+$("prepareNext").onclick=()=>busy(async()=>{
+  if(!configs.silicon)await loadOptions(true);
+  composing=true;$("setup").hidden=false;$("run").textContent="加入队列";
+  $("setup").scrollIntoView({block:"start"});
+});
+function jobs(s){
+  $("jobs").hidden=!!s.external;
+  $("prepareNext").hidden=!running;
+  $("queueTitle").textContent="等待队列 · "+(s.queue||[]).length+" / 8"+(s.pid?"　当前进程 "+s.pid:"");
+  const rows=[];
+  for(const q of s.queue||[]){
+    const row=document.createElement("div"),cancel=document.createElement("button");
+    row.className="line";row.textContent=q.model+" · "+q.job_id.slice(0,8)+" · 最多 "+q.max_requests+" 条";
+    cancel.textContent="取消排队";
+    cancel.onclick=async()=>{try{await post("cancel",{job_id:q.job_id});cancel.disabled=true}catch(e){$("liveHint").textContent=e.message}};
+    row.append(cancel);rows.push(row);
+  }
+  $("queue").replaceChildren(...rows);
+  $("recent").replaceChildren(...(s.recent||[]).filter(j=>j.job_id!==s.job_id).map(j=>{
+    const item=document.createElement(j.index!=null?"a":"span");
+    item.className="line";item.textContent=j.model+" · "+j.job_id.slice(0,8)+(j.index!=null?" · 查看报告 →":" · 执行中断");
+    if(j.index!=null)item.href="/#"+j.index;
+    return item;
+  }));
+  const m=s.server;
+  $("serverStatus").textContent=m?"服务端运行 "+fmt(m.running)+" · 等待 "+fmt(m.waiting)+" · 峰值 "+fmt(m.peak)+" · 采样 "+m.samples+" · 缺失 "+m.missed:"";
+  const info=(s.trials||[]).map(t=>(t.confirmation?"复测":"测试")+" · "+t.concurrency+" 并发 · 前缀调整 "+fmt(t.prefix_offset*100)+" pp · 有效 QPS "+fmt(t.goodput_qps)+" · "+(t.valid?({pass:"达标",fail:"失败",unknown:"未知"}[t.decision]):"无效"));
+  if(s.best)info.push("复测通过 · "+s.best.concurrency+" 并发 · 有效 QPS "+fmt(s.best.confirmed_qps)+(s.best.stable?"":" · 稳定性证据不足"));
+  if(s.blocked)info.push("会话阻断 "+s.blocked+" 条，未发出");
+  $("trials").textContent=info.join("\n");
+}
 function display(s){
   running=s.state==="running";
   currentJob=running&&!s.external?s.job_id:null;
-  $("stopRun").hidden=!currentJob||s.done===s.total;
+  $("stopRun").hidden=!currentJob||(s.done===s.total&&!(s.budget?.max_runs>1));
   $("stopRun").disabled=!!s.stopping||stopPending===currentJob;
   $("live").hidden=false;
-  if(running)$("setup").hidden=true;
+  jobs(s);
+  if(running&&!composing)$("setup").hidden=true;
+  $("run").textContent=running?"加入队列":"开始压测";
   $("liveTitle").textContent=running?"压测进行中":s.state==="failed"?"执行中断":"压测完成";
   const sizes=s.distribution?(s.distribution[0].stage?"渐进输入":"长短混合")+" · 输入 → 输出上限 "+s.distribution.map(b=>(b.stage?b.stage+"% 阶段 ":"")+fmt(b.input_tokens)+" → "+fmt(b.max_output_tokens)+" ("+fmt(b.weight*100)+"%)").join(" / "):"输入 "+fmt(s.input_tokens)+" · 输出上限 "+fmt(s.max_output_tokens);
   $("liveModel").textContent=s.external?"只读跟踪 · "+s.job_id:s.model+" · 任务 "+s.job_id.slice(0,8)+" · "+sizes+(s.force_max?" · 强制输出":" · 允许提前结束");
-  if(!s.external)$("liveModel").textContent+=" · "+scheduleText(s);
+  if(!s.external)$("liveModel").textContent+=" · "+scheduleText(s)+(s.budget?.max_runs>1?" · 第 "+s.trial+" 轮 · 并发 "+s.concurrency:"");
   $("livePhase").textContent=running?currentPhase(s):({pass:"达标",fail:"未达标",unknown:"证据不足"}[s.decision]||"");
   if(running&&stopPending===s.job_id&&!s.stopping)$("livePhase").textContent="正在终止";
   if(s.external){
@@ -591,16 +661,21 @@ async function monitor(){
 }
 $("run").onclick=()=>busy(async()=>{
   if($("auth").value==="prompt"&&!$("key").value.trim())throw Error("请填写 API Key 或选择认证方式");
-  if(!confirm(scheduleText(preview.plan)+" · "+preview.plan.concurrency+" 并发，即将向 "+preview.endpoint+" 发送 "+preview.total+" 条 "+preview.model+" 请求，可能产生费用。确认启动？"))return;
-  const payload={ticket:preview.ticket,key:$("key").value.trim()};
+  const queued=running;
+  const observation=$("metricsEndpoint").value.trim();
+  if(!confirm(scheduleText(preview.plan)+" · 并发 "+preview.budget.levels.join(" → ")+" · 向 "+preview.endpoint+" 最多发送 "+preview.budget.max_requests+" 条 "+preview.model+" 请求，可能产生费用。"+(observation?"同时访问指标地址 "+observation+"。":"")+(queued?"确认排队并自动执行？":"确认启动？")))return;
+  const payload={ticket:preview.ticket,key:$("key").value.trim(),queue:queued};
   preview=null;$("key").value="";
   try{await post("execute",payload)}
   catch(error){
+    if(queued)throw error;
     await monitor();
     if(!running)throw error;
     return;
   }
-  running=true;window.scrollTo(0,0);await monitor();
+  composing=false;$("setup").hidden=true;window.scrollTo(0,0);
+  if(queued&&running)return;
+  running=true;await monitor();
 });
 $("form").oninput=update;
 monitor();

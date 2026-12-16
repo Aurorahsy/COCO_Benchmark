@@ -33,7 +33,7 @@ def serve(root: Path, port: int, *, studio=False, follow_run=None) -> ThreadingH
             if p.is_dir() and not p.is_symlink() and (p / "receipt.json").is_file()
         ]
         paths.sort(key=lambda p: (p / "receipt.json").lstat().st_mtime_ns, reverse=True)
-        app = Studio(root, paths, follow_run=follow_run)
+        app = Studio(root, paths, follow_run=follow_run, isolated=True)
         home = studio_page()
     else:
         paths = directories(root)
@@ -110,7 +110,15 @@ def serve(root: Path, port: int, *, studio=False, follow_run=None) -> ThreadingH
             self.end_headers()
             self.wfile.write(data)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    if app is None:
+        return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+    class Server(ThreadingHTTPServer):
+        def server_close(self):
+            app.close()
+            super().server_close()
+
+    return Server(("127.0.0.1", port), Handler)
 
 
 def view(root: Path, port: int, export: Path | None, *, studio=False, follow_run=None) -> None:

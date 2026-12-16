@@ -108,6 +108,13 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
                 raise ValueError(f"requests.jsonl: invalid plan index or cap for {key}")
             if plan and (allowed.get(row["request_id"]) != idx or cap != plan.caps[idx]):
                 raise ValueError("requests.jsonl: inconsistent steady plan")
+            if plan and idx in plan.parents:
+                tags = row["workload_tags"]
+                if (
+                    tags.get("parent") != plan.request_id(plan.parents[idx])
+                    or not 0 < int(tags["actual_input"]) <= plan.session_limit
+                ):
+                    raise ValueError("invalid session history")
             if plan and plan.grouped:
                 n = plan.lengths[idx]
                 tags = row["workload_tags"]
@@ -115,7 +122,9 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
                     "target_tokens": str(n),
                     "prefix_group": plan.prefix_group(idx),
                     "wave": str(plan.group(idx)),
-                    "lcp_tokens": str(plan.prefix(n)) if idx >= plan.warmup else "",
+                    "lcp_tokens": str(plan.prefix(n))
+                    if idx >= plan.warmup and idx not in plan.parents
+                    else "",
                 }
                 if plan.stages:
                     maximum, stage = plan.assignments[idx]
@@ -124,7 +133,7 @@ def _rebuild(path, receipt, refs, start, minimal, issues):
                     raise ValueError("requests.jsonl: inconsistent length bucket")
             caps[idx] = cap
     if budget is not None:
-        if stop is not None:
+        if stop is not None or (plan and receipt["metadata"].get("blocked")):
             # The input contract covers every planned request, even unsent ones.
             caps = dict(enumerate(plan.caps))
         elif set(caps) != set(range(len(records))):
@@ -278,7 +287,9 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             "counts"
         ] != dict(Counter(str(cap) for cap in plan.caps)):
             raise ValueError("inconsistent steady output budget")
-        sla["steady"] = evaluate_waves(rows, plan, slo, partial=bool(stop))
+        sla["steady"] = evaluate_waves(
+            rows, plan, slo, partial=bool(stop), blocked=receipt["metadata"].get("blocked")
+        )
         sla["window_checks"]["steady"] = sla["steady"]["decision"]
     elif str(replay.get("mode")).startswith("threaded_") or "steady" in receipt["sla"]:
         raise ValueError("inconsistent steady replay mode")
@@ -316,7 +327,7 @@ def _inspect(path: Path, issues: list[str], limitations: list[str]) -> dict:
             measure(rows, start, MeasurementWindow(**config), slo) if config is not None else None
         )
     _compare(receipt, result, "receipt", issues)
-    planned = stop["planned"] if stop else len(items)
+    planned = stop["planned"] if stop else len(items) + len(receipt["metadata"].get("blocked", {}))
     _compare(contract, {"request_count": planned, **run["target"]}, "input_contract", issues)
     if stop:
         result["early_stop"] = stop

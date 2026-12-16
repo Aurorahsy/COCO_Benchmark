@@ -12,6 +12,9 @@ from coco_benchmark.domain.response import ResponseEventType as Event
 
 class LiveMetrics:
     def __init__(self, plan):
+        self.server = None
+        self.trial = 1
+        self.trials = []
         self.plan = plan
         self.lock = Lock()
         self.stop_ns = self.early_stop = None
@@ -20,6 +23,15 @@ class LiveMetrics:
         self.peak = self.wave = self.done = self.failed = self.warmup_done = 0
         self.ttft_sum = self.tpot_sum = self.output = 0
         self.firsts = self.decodes = self.usage = 0
+
+    def next_trial(self, plan, rows):
+        fresh = LiveMetrics(plan)
+        with self.lock:
+            for name, value in vars(fresh).items():
+                if name not in ("lock", "stop_ns"):
+                    setattr(self, name, value)
+            self.trial = len(rows) + 1
+            self.trials = list(rows)
 
     def request_stop(self):
         # Also called from the CLI signal handler. Never wait on the consumer lock.
@@ -88,6 +100,9 @@ class LiveMetrics:
             end = self.end if self.early_stop or self.done == self.plan.total else perf_counter_ns()
             elapsed = max(0, end - self.origin) / 1e9 if self.origin is not None else 0
             return {
+                "trial": self.trial,
+                "trials": self.trials,
+                "server": self.server,
                 "total": self.plan.total,
                 "done": self.done,
                 "failed": self.failed,
@@ -133,8 +148,11 @@ class LiveMetrics:
         def metric(k):
             return "—" if s[k] is None else f"{s[k]:.2f}"
 
+        server = s["server"]
+        if server:
+            phase += f" 服务端运行 {server['running'] if server['running'] is not None else '—'} 等待 {server['waiting'] if server['waiting'] is not None else '—'}"
         print(
-            f"[{phase}] 完成 {s['done']}/{s['total']} 失败 {s['failed']} "
+            f"[第 {s['trial']} 次 · {phase}] 完成 {s['done']}/{s['total']} 失败 {s['failed']} "
             f"在途 {s['active']}/{s['concurrency']} TTFT {metric('ttft_ms')} ms "
             f"TPOT {metric('tpot_ms')} ms 输出 TPS {metric('output_tps')} "
             f"耗时 {s['elapsed']:.1f}s",

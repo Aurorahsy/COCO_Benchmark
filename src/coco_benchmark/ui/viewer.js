@@ -85,10 +85,18 @@ function switchScope(useWindow){
   box.hidden=!steady;
   if(steady){
     const t=view.cache_target, line=el("div",null,"tools");
-    line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,"单请求 SLA "+statusText[steady.sla]));
+    line.append(el("h2","并发稳态"),badge(steady.decision),badge(steady.cache,"缓存 "+statusText[steady.cache]),badge(steady.sla,(steady.aggregate_checks?"综合 SLA ":"单请求 SLA ")+statusText[steady.sla]));
     if(steady.forced_output)line.append(badge(steady.forced_output,"强制输出 "+statusText[steady.forced_output]+" · 不符 "+steady.output_mismatch+" · 未知 "+steady.output_unknown));
     box.replaceChildren(line,el("p","每请求目标 "+pct(t.ratio)+" ± "+fmt(t.tolerance*100,2)+" 个百分点　·　实测 "+pct(steady.low)+" – "+pct(steady.high)+"　·　"+steady.observed+" 条有缓存用量"));
     if(stop)box.append(el("p",count?"下方指标与图表只统计已完成的请求（含预热），吞吐按开始至终止的时长计算。取消不计为失败，部分结果不能证明整轮达标。":"没有已完成的请求，无法判定性能。"));
+    if(steady.session)box.append(el("p","多轮会话 · 每链最多 "+steady.session.turns+" 轮 · 轮间等待 "+steady.session.think_ms+" ms · 实际续接 "+steady.session.continued+" · 阻断未发送 "+steady.session.blocked));
+    if(view.server)box.append(el("p","服务端运行峰值 "+fmt(view.server.peak,0)+" · 有效采样 "+view.server.samples+" · 缺失 "+view.server.missed+" · 指标端点范围内的运行数，可能包含其他流量"));
+    if(t.prefix_offset)box.append(el("p","本轮共享前缀调整 "+fmt(t.prefix_offset*100)+" 个百分点，缓存目标不变。"));
+    const limits=s.thresholds;
+    box.append(el("p","SLA · TTFT ≤ "+limits.ttft_ms+" ms · TPOT ≤ "+limits.tpot_ms+" ms · E2E ≤ "+limits.e2e_ms+" ms · 输出间隔 P99 ≤ "+limits.inter_output_p99_ms+" ms"+
+      (limits.min_decode_tps!=null?" · 解码 ≥ "+limits.min_decode_tps+" TPS":"")+
+      (limits.ttft_p90_ms!=null?" · 整轮 TTFT P90 ≤ "+limits.ttft_p90_ms+" ms":"")+
+      (limits.min_goodput_ratio!=null?" · 联合达标率 ≥ "+pct(limits.min_goodput_ratio):"")));
     if(steady.buckets){
       const wrap=el("div",null,"scroll"), table=el("table");
       function row(tag,values){
@@ -238,6 +246,7 @@ async function details(row){
     if(id!==revision||$("title").textContent!==row.id)return;
     const d=$("detail");
     d.textContent="链 "+row.chain+"　·　"+statusText[verdict(row)]+"\n调度迟到 "+fmt(row.lag)+" ms　·　首输出 "+fmt(row.ttft==null?null:row.start+row.ttft)+" ms\n输出预算 "+(row.cap??"未知")+"　·　"+(row.budget??"未知")+"\n事件序号与类型 / 距尝试开始";
+    if(row.parent)d.textContent="上轮 "+row.parent+" · 续接输入 "+row.actual_input+" tokens\n"+d.textContent;
     if(row.history_calls!=null){
       const info=(row.stage?"阶段 "+row.stage+"% · ":"")+"历史调用 "+row.history_calls+" 次"+(row.text_row?" · 文本第 "+row.text_row+" 行":"");
       d.textContent=info+"\n"+d.textContent;
